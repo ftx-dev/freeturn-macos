@@ -25,7 +25,7 @@ struct AboutView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 Link(L("Исходный код на GitHub"), destination: URL(string: "https://github.com/\(UpdateCheck.repository)")!)
-                Text(L("Ядро: free-turn-proxy, туннель: Amnezia Box."))
+                Text(String(format: L("Ядро: free-turn-proxy %@, туннель: Amnezia Box."), AppInfo.coreVersion))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.top, 12)

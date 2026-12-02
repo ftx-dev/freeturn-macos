@@ -5,6 +5,7 @@ import Observation
 public enum ConnectionFailure: Equatable, Sendable {
     case noAddress, badIPv6Address, noCallLink, noWireGuard, badWireGuard, invalidRule, noNetwork
     case daemonNotInstalled, daemonVersionMismatch, daemonBusy
+    case vkAccountRequired
     case core(String)
     case engine(String)
 }
@@ -14,6 +15,7 @@ public enum ConnectionState: Equatable, Sendable {
     case starting
     case connecting(streams: Int, total: Int)
     case captcha
+    case authRequired
     case connected(streams: Int, total: Int)
     case failed(ConnectionFailure)
     case stopping
@@ -21,7 +23,7 @@ public enum ConnectionState: Equatable, Sendable {
     public var isActive: Bool {
         switch self {
         case .off, .failed: false
-        default: true
+        case .starting, .connecting, .captcha, .authRequired, .connected, .stopping: true
         }
     }
 }
@@ -36,6 +38,9 @@ public final class ConnectionController {
     public private(set) var stats = TrafficStats()
     public private(set) var connectedSince: Date?
     public private(set) var captcha: CaptchaRequest?
+    /// Ядро 5.0.0 хранит сессию VK. Relay без неё не стартует.
+    public private(set) var vkSessionActive = false
+    public private(set) var vkAuthRequired = false
     public private(set) var coreVersion = ""
     /// Эквивалентная CLI-команда ядра - для экрана отладки.
     public private(set) var launchArgs = ""
@@ -45,6 +50,8 @@ public final class ConnectionController {
     @ObservationIgnored public var onStateChange: ((ConnectionState) -> Void)?
     /// Капча появилась, сменилась или снята (nil).
     @ObservationIgnored public var onCaptchaChange: ((CaptchaRequest?) -> Void)?
+    /// Relay требует вход, или ядро отвергло сохранённую сессию.
+    @ObservationIgnored public var onVKAuthRequired: (() -> Void)?
 
     @ObservationIgnored private let makeCore: () -> CoreControlling
     @ObservationIgnored private let makeEngine: () -> EngineControlling
@@ -52,11 +59,17 @@ public final class ConnectionController {
     @ObservationIgnored private let portPicker: () throws -> Int
 
     @ObservationIgnored private var core: CoreControlling?
+    @ObservationIgnored private var vkReply: CheckedContinuation<CoreEvent?, Never>?
+    @ObservationIgnored private var vkQueue: [() async -> Void] = []
+    @ObservationIgnored private var vkQueueRunning = false
     @ObservationIgnored private var engine: EngineControlling?
     @ObservationIgnored private var engineConfig = ""
     @ObservationIgnored private var engineUp = false
     @ObservationIgnored private var lastNetwork: NetworkSnapshot?
     @ObservationIgnored private var networkLost = false
+    /// Параметры живой попытки: запасной режим перезапускает ядро со следующей ссылкой.
+    @ObservationIgnored private var attempt: SessionAttempt?
+    @ObservationIgnored private var fallbackIndex = 0
     /// Номер сессии: события прошлого ядра не должны оживлять новое подключение.
     @ObservationIgnored private var session = 0
 
@@ -68,8 +81,7 @@ public final class ConnectionController {
         self.portPicker = portPicker
     }
 
-    public func connect(server: Server, profile: RoutingProfile, settings: AppSettings, ownClientId: String,
-                         vkCookie: String = "") async {
+    public func connect(server: Server, profile: RoutingProfile, settings: AppSettings, ownClientId: String) async {
         guard !state.isActive else { return }
         let client = server.client
         let address = client.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -77,8 +89,12 @@ public final class ConnectionController {
         if !address.hasPrefix("["), address.firstIndex(of: ":") != address.lastIndex(of: ":") {
             return fail(.badIPv6Address)
         }
-        if client.provider == Provider.relay,
-           client.callLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return fail(.noCallLink) }
+        if client.provider == Provider.relay, client.savedCallLinks().isEmpty { return fail(.noCallLink) }
+        if client.provider == Provider.relay && !vkSessionActive {
+            vkAuthRequired = true
+            onVKAuthRequired?()
+            return
+        }
         guard client.wireGuardActive else { return fail(.noWireGuard) }
         guard let wg = try? WGConfig.parse(client.wireGuardConfig) else { return fail(.badWireGuard) }
         guard let net = network.current() else { return fail(.noNetwork) }
@@ -96,11 +112,18 @@ public final class ConnectionController {
             return fail(.core("\(error)"))
         }
 
+        fallbackIndex = 0
         session += 1
-        let mySession = session
         state = .starting
         activeServerId = server.id
+        let attempt = SessionAttempt(server: server, profile: profile, settings: settings,
+                                     ownClientId: ownClientId, port: port, engineConfig: builtEngineConfig, net: net)
+        self.attempt = attempt
+        await open(attempt, mySession: session)
+    }
 
+    /// Поднимает ядро этой попытки. fallbackIndex выбирает ссылку в запасном режиме.
+    private func open(_ attempt: SessionAttempt, mySession: Int) async {
         let engine = makeEngine()
         do {
             let status = try await engine.status()
@@ -134,9 +157,9 @@ public final class ConnectionController {
         }
         self.engine = engine
         self.core = core
-        engineConfig = builtEngineConfig
+        engineConfig = attempt.engineConfig
         engineUp = false
-        lastNetwork = net
+        lastNetwork = attempt.net
         networkLost = false
 
         do {
@@ -144,14 +167,43 @@ public final class ConnectionController {
         } catch {
             return await teardown(.core("\(error)"))
         }
-        let coreConfig = CoreConfig.build(server: server, listenPort: port, ownClientId: ownClientId,
-                                          systemDNS: net.dns, advancedCaptcha: settings.advancedCaptcha,
-                                          vkCookie: vkCookie)
+        let coreConfig = CoreConfig.build(server: attempt.server, listenPort: attempt.port,
+                                          ownClientId: attempt.ownClientId, systemDNS: attempt.net.dns,
+                                          fallbackIndex: fallbackIndex)
         core.send(.args(config: coreConfig))
-        core.send(.start(config: coreConfig, ifIndex: net.ifIndex, ifIndex6: net.ifIndex6))
+        core.send(.start(config: coreConfig, ifIndex: attempt.net.ifIndex, ifIndex6: attempt.net.ifIndex6))
 
         network.onChange = { [weak self] snapshot in self?.networkChanged(snapshot) }
         network.start()
+    }
+
+    /// Следующая ссылка запасного списка вместо полного отказа.
+    private func advanceFallback() async -> Bool {
+        guard let attempt, state.isActive, state != .stopping else { return false }
+        let links = attempt.server.client.savedCallLinks()
+        guard attempt.server.client.linkMode == VkLinkMode.fallback,
+              fallbackIndex + 1 < links.count else { return false }
+        fallbackIndex += 1
+        onLog?(LogLine(level: .info, source: .app,
+                       text: "Ссылка не ответила (\(fallbackIndex + 1) из \(links.count)), берём следующую"))
+        session += 1
+        let mySession = session
+        network.stop()
+        let oldEngine = engine
+        let oldCore = core
+        engine = nil
+        core = nil
+        engineUp = false
+        connectedSince = nil
+        stats = TrafficStats()
+        setCaptcha(nil)
+        await oldEngine?.stop()
+        oldEngine?.close()
+        oldCore?.send(.stop)
+        oldCore?.terminate()
+        state = .starting
+        await open(attempt, mySession: mySession)
+        return true
     }
 
     public func disconnect() async {
@@ -173,10 +225,25 @@ public final class ConnectionController {
             stats = newStats
         case let .captcha(url, manual):
             setCaptcha(url.isEmpty ? nil : CaptchaRequest(url: url, manual: manual))
+        case .vkAuth:
+            requestVKLogin()
+        case let .vkStatus(active):
+            vkSessionActive = active
+            if active { vkAuthRequired = false }
+            finishVKReply(event)
+        case .vkCookies:
+            finishVKReply(event)
         case let .error(cmd, err):
-            if cmd == "start" { await teardown(.core(err)) }
+            if cmd.hasPrefix("vk") {
+                finishVKReply(event)
+                onLog?(LogLine(level: .error, source: .core, text: "\(cmd): \(err)"))
+            } else if cmd == "start" {
+                if await advanceFallback() { return }
+                await teardown(.core(err))
+            }
             else { onLog?(LogLine(level: .error, source: .core, text: "\(cmd): \(err)")) }
         case .exited:
+            if await advanceFallback() { return }
             await teardown(.core("процесс ядра завершился"))
         case let .state(phase, streams, total, err):
             switch phase {
@@ -184,10 +251,15 @@ public final class ConnectionController {
                 state = .connecting(streams: streams, total: total)
             case .captcha:
                 state = .captcha
+            case .authRequired:
+                state = .authRequired
+                requestVKLogin()
             case .error:
+                if await advanceFallback() { return }
                 await teardown(.core(err))
             case .idle:
                 // Ядро остановилось не по нашей команде.
+                if await advanceFallback() { return }
                 await teardown(.core(err.isEmpty ? "ядро остановилось" : err))
             case .connected:
                 if !engineUp {
@@ -240,6 +312,141 @@ public final class ConnectionController {
         core?.send(.wake)
     }
 
+    func noteVKSession(active: Bool) { vkSessionActive = active }
+
+    public func refreshVKSession() async {
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { return }
+            proc.send(.vkStatus)
+            if case let .vkStatus(active)? = await self.waitVKReply() {
+                self.vkSessionActive = active
+            }
+        }
+    }
+
+    /// nil - сессия принята ядром.
+    public func setVKSession(cookies: String, userAgent: String) async -> String? {
+        var failure: String?
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { failure = "core"; return }
+            proc.send(.vkSet(cookies: cookies, userAgent: userAgent))
+            switch await self.waitVKReply() {
+            case let .vkStatus(active):
+                self.vkSessionActive = active
+                if active { self.vkAuthRequired = false }
+                if !active { failure = "VK" }
+            case let .error(_, err):
+                failure = err
+            default:
+                failure = "VK"
+            }
+        }
+        return failure
+    }
+
+    public func clearVKSession() async {
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { return }
+            proc.send(.vkClear)
+            if case .vkStatus? = await self.waitVKReply() {
+                self.vkSessionActive = false
+            }
+        }
+    }
+
+    public func currentVKCookies() async -> String {
+        var cookies = ""
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { return }
+            proc.send(.vkCookies)
+            if case let .vkCookies(value)? = await self.waitVKReply() {
+                cookies = value
+            }
+        }
+        return cookies
+    }
+
+    public func cancelVKAuth() async {
+        let prompted = vkAuthRequired
+        vkAuthRequired = false
+        if state.isActive {
+            core?.send(.vkCancel)
+            await teardown(.vkAccountRequired)
+        } else if prompted {
+            state = .failed(.vkAccountRequired)
+        }
+    }
+
+    private func requestVKLogin() {
+        guard !vkAuthRequired else { return }
+        vkAuthRequired = true
+        onVKAuthRequired?()
+    }
+
+    private func openSessionCore() -> (CoreControlling?, Bool) {
+        if let core { return (core, false) }
+        let made = makeCore()
+        made.onEvent = { [weak self] event in
+            Task { @MainActor in self?.finishVKReply(event) }
+        }
+        do { try made.launch() } catch { return (nil, true) }
+        return (made, true)
+    }
+
+    private func enqueueVK(_ op: @escaping () async -> Void) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            vkQueue.append {
+                await op()
+                cont.resume()
+            }
+            drainVK()
+        }
+    }
+
+    private func drainVK() {
+        guard !vkQueueRunning, !vkQueue.isEmpty else { return }
+        vkQueueRunning = true
+        let next = vkQueue.removeFirst()
+        Task {
+            await next()
+            self.vkQueueRunning = false
+            self.drainVK()
+        }
+    }
+
+    private func waitVKReply() async -> CoreEvent? {
+        await withCheckedContinuation { continuation in
+            vkReply = continuation
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                self.finishVKReply(nil)
+            }
+        }
+    }
+
+    private func finishVKReply(_ event: CoreEvent?) {
+        if let event, !Self.isVKReply(event) { return }
+        guard let pending = vkReply else { return }
+        vkReply = nil
+        pending.resume(returning: event)
+    }
+
+    private static func isVKReply(_ event: CoreEvent) -> Bool {
+        switch event {
+        case .vkStatus, .vkCookies: true
+        case let .error(cmd, _) where cmd.hasPrefix("vk"): true
+        default: false
+        }
+    }
+
     private func setCaptcha(_ request: CaptchaRequest?) {
         guard request != captcha else { return }
         captcha = request
@@ -260,6 +467,8 @@ public final class ConnectionController {
         let core = self.core
         self.engine = nil
         self.core = nil
+        vkAuthRequired = false
+        finishVKReply(nil)
         await engine?.stop()
         engine?.close()
         core?.send(.stop)
@@ -269,9 +478,21 @@ public final class ConnectionController {
         stats = TrafficStats()
         engineUp = false
         activeServerId = nil
+        attempt = nil
+        fallbackIndex = 0
         if case let .core(message)? = failure {
             onLog?(LogLine(level: .error, source: .app, text: "Подключение остановлено: \(message)"))
         }
         state = failure.map { .failed($0) } ?? .off
     }
+}
+
+private struct SessionAttempt {
+    var server: Server
+    var profile: RoutingProfile
+    var settings: AppSettings
+    var ownClientId: String
+    var port: Int
+    var engineConfig: String
+    var net: NetworkSnapshot
 }

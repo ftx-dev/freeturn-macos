@@ -84,21 +84,6 @@ struct SettingsView: View {
 
             VKAccountSection()
 
-            Section("CAPTCHA") {
-                Picker(L("Открывать капчу"), selection: $model.settings.captchaTarget) {
-                    Text(L("В окне приложения")).tag("window")
-                    Text(L("В браузере")).tag("browser")
-                }
-                let manual = model.activeServer?.client.manualCaptcha == true
-                Toggle(isOn: $model.settings.advancedCaptcha) {
-                    Text(L("Продвинутое решение CAPTCHA"))
-                    Text(manual
-                        ? L("Недоступно, пока у активного сервера включён ручной ввод капчи.")
-                        : L("Проверку в фоне проходит встроенный браузер. Если не получится, откроется ручная капча."))
-                }
-                .disabled(manual)
-            }
-
             Section(L("Обновления")) {
                 LabeledContent(L("Версия"), value: "\(model.updater.currentVersion) · \(UpdateCheck.currentArch)")
                 Toggle(isOn: $model.settings.checkUpdates) {

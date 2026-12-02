@@ -50,7 +50,7 @@ do {
     let store = Store(directory: outDir)
     let port = try PortPicker.freeUDPPort()
     let core = CoreConfig.build(server: server, listenPort: port, ownClientId: try store.ownClientId(),
-                                systemDNS: net.dns, advancedCaptcha: false)
+                                systemDNS: net.dns)
     let profile = RoutingProfile(name: "proof", defaultAction: RouteAction(rawValue: options["default"] ?? "vpn") ?? .vpn,
                                  rules: rules)
     let engine = try EngineConfig.build(wg: WGConfig.parse(server.client.wireGuardConfig), corePort: port,

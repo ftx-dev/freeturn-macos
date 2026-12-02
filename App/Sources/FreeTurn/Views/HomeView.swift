@@ -17,7 +17,7 @@ struct HomeView: View {
         return switch state {
         case .off: .off
         case .starting, .connecting, .stopping: .busy
-        case .captcha: .attention
+        case .captcha, .authRequired: .attention
         case .connected: .on
         case .failed: .error
         }
@@ -30,6 +30,7 @@ struct HomeView: View {
         case .starting: L("Запуск…")
         case .connecting: L("Подключение…")
         case .captcha: model.captchaNeedsAttention ? L("Нужна проверка CAPTCHA") : L("CAPTCHA решается…")
+        case .authRequired: L("Нужен аккаунт VK")
         case .connected: L("Подключено")
         case .stopping: L("Отключение…")
         case .failed: L("Ошибка")

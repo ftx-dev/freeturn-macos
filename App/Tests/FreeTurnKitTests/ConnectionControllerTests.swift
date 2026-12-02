@@ -76,6 +76,7 @@ import Testing
     }
 
     func connect(profile: RoutingProfile = Presets.allViaVPN) async {
+        controller.noteVKSession(active: true)
         await controller.connect(server: server, profile: profile, settings: AppSettings(), ownClientId: hex32)
     }
 
@@ -158,6 +159,22 @@ import Testing
     #expect(!rig.network.started)
 }
 
+@MainActor @Test func fallbackTriesTheNextLink() async {
+    var rig = Rig()
+    rig.server.client.callLinks = ["https://vk.ru/call/join/a", "https://vk.ru/call/join/b"]
+    rig.server.client.linkMode = VkLinkMode.fallback
+    await rig.connect()
+    await rig.controller.handle(coreEvent: .state(phase: .error, streams: 0, total: 0, err: "join"))
+    let links = rig.core.commands.compactMap { command -> [String]? in
+        guard case let .start(config, _, _) = command,
+              let object = try? JSONSerialization.jsonObject(with: Data(config.utf8)) as? [String: Any],
+              let vk = object["vk"] as? [String: Any] else { return nil }
+        return vk["links"] as? [String]
+    }
+    #expect(links == [["https://vk.ru/call/join/a"], ["https://vk.ru/call/join/b"]])
+    #expect(rig.controller.state == .starting)
+}
+
 @MainActor @Test func coreErrorTearsDownEverything() async {
     let rig = Rig()
     await rig.connect()
@@ -219,6 +236,17 @@ import Testing
     await rig.connect()
     #expect(!rig.core.launched)
     #expect(rig.controller.state == .failed(.daemonVersionMismatch))
+}
+
+@MainActor @Test func relayWithoutVKSessionAsksForLogin() async {
+    let rig = Rig()
+    var asked = false
+    rig.controller.onVKAuthRequired = { asked = true }
+    await rig.controller.connect(server: rig.server, profile: Presets.allViaVPN, settings: AppSettings(), ownClientId: hex32)
+    #expect(!rig.core.launched)
+    #expect(asked)
+    #expect(rig.controller.vkAuthRequired)
+    #expect(rig.controller.state == .off)
 }
 
 @MainActor @Test func captchaEventSurfaces() async {

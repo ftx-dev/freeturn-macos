@@ -19,6 +19,20 @@ public struct VKLogin: Equatable, Sendable {
     }
 }
 
+public struct VKWebSession: Equatable, Sendable {
+    public var cookies: String
+    public var userAgent: String
+
+    public init(cookies: String, userAgent: String) {
+        self.cookies = cookies
+        self.userAgent = userAgent
+    }
+}
+
+public enum VKWeb {
+    public static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+}
+
 public enum VKLoginHarvest {
     public static func login(from cookies: [HTTPCookie], now: Date = Date()) -> VKLogin? {
         func pick(_ name: String) -> VKCookies.Pair? {
@@ -30,9 +44,23 @@ public enum VKLoginHarvest {
         return VKCookies.login(remixsid: remixsid, p: p, now: now)
     }
 
+    /// Полная строка Cookie для ядра. Вход считается готовым, когда появился remixsid.
+    public static func session(from cookies: [HTTPCookie], userAgent: String) -> VKWebSession? {
+        let pairs = cookies.filter { isSessionHost($0.domain) && !$0.name.isEmpty && !$0.value.isEmpty }
+        guard pairs.contains(where: { $0.name == "remixsid" }) else { return nil }
+        let header = pairs.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        return VKWebSession(cookies: header, userAgent: userAgent)
+    }
+
     public static func isVK(_ domain: String) -> Bool {
         let host = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
         return host == "vk.ru" || host.hasSuffix(".vk.ru")
+    }
+
+    private static func isSessionHost(_ domain: String) -> Bool {
+        if isVK(domain) { return true }
+        let host = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+        return host == "vk.com" || host.hasSuffix(".vk.com")
     }
 }
 

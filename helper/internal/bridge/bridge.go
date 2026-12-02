@@ -18,6 +18,8 @@ type command struct {
 	IfIndex  int    `json:"ifIndex"`
 	IfIndex6 int    `json:"ifIndex6"`
 	DNS      string `json:"dns"`
+	Cookies  string `json:"cookies"`
+	UA       string `json:"ua"`
 }
 
 type event struct {
@@ -38,6 +40,8 @@ type event struct {
 	RxRate  int64  `json:"rxRate"`
 	Args    string `json:"args,omitempty"`
 	Cmd     string `json:"cmd,omitempty"`
+	Active  *bool  `json:"active,omitempty"`
+	Cookies string `json:"cookies,omitempty"`
 }
 
 // emitter сериализует вывод: события приходят из горутин ядра.
@@ -73,8 +77,14 @@ func (s sink) OnLog(level, msg string, unixMillis int64) {
 	s.e.send(event{Ev: "log", Level: level, Msg: msg, Ts: unixMillis})
 }
 
-func (s sink) OnCaptcha(url string, manual bool) {
-	s.e.send(event{Ev: "captcha", URL: url, Manual: manual})
+func (s sink) OnVKAuthRequired() {
+	s.e.send(event{Ev: "vkAuth"})
+}
+
+func (s sink) OnVKCookiesUpdated(cookies string) {
+	// Ротацию хранит ядро. Приложению достаточно знать, что сессия ещё жива.
+	active := cookies != ""
+	s.e.send(event{Ev: "vkStatus", Active: &active})
 }
 
 type protector struct{}
@@ -140,6 +150,27 @@ func handle(e *emitter, c command) {
 			return
 		}
 		e.send(event{Ev: "args", Args: args})
+	case "vkStatus":
+		active := mobile.HasVKSession()
+		e.send(event{Ev: "vkStatus", Active: &active})
+	case "vkCookies":
+		e.send(event{Ev: "vkCookies", Cookies: mobile.GetVKCookies()})
+	case "vkSet":
+		if err := mobile.SetVKSession(c.Cookies, c.UA); err != nil {
+			e.send(event{Ev: "error", Cmd: "vkSet", Err: err.Error()})
+			return
+		}
+		active := true
+		e.send(event{Ev: "vkStatus", Active: &active})
+	case "vkClear":
+		if err := mobile.ClearVKSession(); err != nil {
+			e.send(event{Ev: "error", Cmd: "vkClear", Err: err.Error()})
+			return
+		}
+		active := false
+		e.send(event{Ev: "vkStatus", Active: &active})
+	case "vkCancel":
+		mobile.CancelVKAuth()
 	default:
 		e.send(event{Ev: "error", Cmd: c.Cmd, Err: "unknown command"})
 	}

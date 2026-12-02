@@ -175,6 +175,7 @@ struct MenuBarView: View {
         case .starting: L("Запуск…")
         case .connecting: L("Подключение…")
         case .captcha: L("Проверка CAPTCHA")
+        case .authRequired: L("Нужен аккаунт VK")
         case .connected: "\(L("Подключено")) · \(model.activeServer?.name ?? "")"
         case .stopping: L("Отключение…")
         case .failed: L("Ошибка")
@@ -186,7 +187,7 @@ struct MenuBarView: View {
         return switch state {
         case .connected: .green
         case .starting, .connecting, .stopping: .yellow
-        case .captcha: .orange
+        case .captcha, .authRequired: .orange
         case .failed: .red
         case .off: .secondary
         }
@@ -236,7 +237,7 @@ enum MenuBarIcon {
         switch state {
         case .connected: badge = "on"
         case .starting, .connecting, .stopping: badge = "busy"
-        case .captcha, .failed: badge = "alert"
+        case .captcha, .authRequired, .failed: badge = "alert"
         case .off: badge = "off"
         }
         if let cached = cache[badge] { return cached }

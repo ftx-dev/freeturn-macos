@@ -37,6 +37,11 @@ extension KeyedDecodingContainer {
 public struct ClientConfig: Codable, Equatable, Sendable {
     public var serverAddress = ""
     public var callLink = ""
+    /// Полный список, включая пустые поля редактора. Пустой список — только callLink.
+    public var callLinks: [String] = []
+    public var linkMode = VkLinkMode.single
+    /// Сколько первых ссылок отдать ядру в режиме параллельности.
+    public var parallelLinkLimit = 1
     public var provider = Provider.relay
     public var threads = 12
     public var streamsPerCred = 12
@@ -66,6 +71,9 @@ public struct ClientConfig: Codable, Equatable, Sendable {
         let d = ClientConfig()
         serverAddress = c.value(.serverAddress, d.serverAddress)
         callLink = c.value(.callLink, d.callLink)
+        callLinks = c.value(.callLinks, d.callLinks)
+        linkMode = VkLinkMode.normalize(c.value(.linkMode, d.linkMode))
+        parallelLinkLimit = max(c.value(.parallelLinkLimit, d.parallelLinkLimit), 1)
         let p = c.value(.provider, d.provider)
         provider = Provider.values.contains(p) ? p : Provider.relay
         threads = c.value(.threads, d.threads)

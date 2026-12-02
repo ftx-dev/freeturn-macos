@@ -72,7 +72,10 @@ public struct CaptchaRequest: Equatable, Sendable {
     }
 }
 
-public enum CorePhase: String, Sendable { case idle, connecting, connected, captcha, error }
+public enum CorePhase: String, Sendable {
+    case idle, connecting, connected, captcha, error
+    case authRequired = "auth_required"
+}
 
 /// События процесса freeturn-core (строки JSON в его stdout).
 public enum CoreEvent: Equatable, Sendable {
@@ -81,6 +84,10 @@ public enum CoreEvent: Equatable, Sendable {
     case log(level: LogLevel, msg: String, date: Date)
     /// Пустой url - капчу убрать.
     case captcha(url: String, manual: Bool)
+    /// Ядро ждёт вход в VK. Сессию отдаём командой vkSet или отменяем vkCancel.
+    case vkAuth
+    case vkStatus(active: Bool)
+    case vkCookies(String)
     case stats(TrafficStats)
     case args(String)
     case error(cmd: String, err: String)
@@ -104,6 +111,12 @@ public enum CoreEvent: Equatable, Sendable {
                         date: Date(timeIntervalSince1970: Double(int64("ts")) / 1000))
         case "captcha":
             return .captcha(url: str("url"), manual: o["manual"] as? Bool ?? false)
+        case "vkAuth":
+            return .vkAuth
+        case "vkStatus":
+            return .vkStatus(active: o["active"] as? Bool ?? false)
+        case "vkCookies":
+            return .vkCookies(str("cookies"))
         case "stats":
             return .stats(TrafficStats(tx: int64("tx"), rx: int64("rx"), txRate: int64("txRate"), rxRate: int64("rxRate")))
         case "args":
@@ -123,6 +136,11 @@ public enum CoreCommand: Equatable, Sendable {
     case reconnect(ifIndex: Int32, ifIndex6: Int32? = nil, dns: [String])
     case wake
     case args(config: String)
+    case vkStatus
+    case vkSet(cookies: String, userAgent: String)
+    case vkClear
+    case vkCancel
+    case vkCookies
 
     public func encoded() -> String {
         var object: [String: Any]
@@ -136,6 +154,11 @@ public enum CoreCommand: Equatable, Sendable {
             object["ifIndex6"] = ifIndex6
         case .wake: object = ["cmd": "wake"]
         case let .args(config): object = ["cmd": "args", "config": config]
+        case .vkStatus: object = ["cmd": "vkStatus"]
+        case let .vkSet(cookies, userAgent): object = ["cmd": "vkSet", "cookies": cookies, "ua": userAgent]
+        case .vkClear: object = ["cmd": "vkClear"]
+        case .vkCancel: object = ["cmd": "vkCancel"]
+        case .vkCookies: object = ["cmd": "vkCookies"]
         }
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)

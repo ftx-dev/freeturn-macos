@@ -68,6 +68,9 @@ final class AppModel {
     var sharing: Server?
     var backupMessage: String?
 
+    var vkLoginPresented = false
+    var vkLoginError: String?
+    private var vkLoginForConnect = false
     var installingDaemon = false
     var daemonInstallError: String?
     var daemonStatusText = "…"
@@ -106,6 +109,8 @@ final class AppModel {
             }
         }
         connection.onCaptchaChange = { [weak self] request in self?.handleCaptcha(request) }
+        connection.onVKAuthRequired = { [weak self] in self?.presentVKLogin(forConnect: true) }
+        Task { await self.bootstrapVKSession() }
         connection.onLog = { [weak self] line in self?.log(line) }
         connection.onStateChange = { [weak self] state in self?.stateChanged(state) }
         sleepWatcher = SleepWatcher { [weak self] slept in self?.connection.systemDidWake(sleptSeconds: slept) }
@@ -215,13 +220,50 @@ final class AppModel {
         logs.clear()
         let clientId = (try? store.ownClientId()) ?? ""
         await connection.connect(server: server, profile: routing.profile(for: server),
-                                 settings: settings, ownClientId: clientId,
-                                 vkCookie: VKAccountStore.load()?.usable() ?? "")
+                                 settings: settings, ownClientId: clientId)
+    }
+
+    func presentVKLogin(forConnect: Bool) {
+        vkLoginForConnect = forConnect
+        vkLoginPresented = true
+    }
+
+    func completeVKLogin(_ session: VKWebSession?) async {
+        vkLoginPresented = false
+        guard let session else {
+            if vkLoginForConnect { await connection.cancelVKAuth() }
+            return
+        }
+        vkLoginError = await connection.setVKSession(cookies: session.cookies, userAgent: session.userAgent)
+        if vkLoginError == nil && vkLoginForConnect && !connection.state.isActive {
+            await connect()
+        }
+    }
+
+    private func bootstrapVKSession() async {
+        if let saved = VKAccountStore.load()?.usable() {
+            _ = await connection.setVKSession(cookies: saved, userAgent: VKWeb.userAgent)
+            if connection.vkSessionActive { VKAccountStore.clear() }
+        }
+        await connection.refreshVKSession()
     }
 
     func setActiveCallLink(_ link: String) {
         guard var server = activeServer else { return }
-        server.client.callLink = link
+        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var links = server.client.savedCallLinks()
+        if server.client.linkMode == VkLinkMode.single || links.isEmpty {
+            links = [trimmed]
+        } else {
+            links.removeAll { $0 == trimmed }
+            links.insert(trimmed, at: 0)
+        }
+        server.client.callLinks = links
+        server.client.callLink = trimmed
+        if server.client.parallelLinkLimit > links.count {
+            server.client.parallelLinkLimit = links.count
+        }
         servers.update(server)
         persist()
     }
@@ -435,6 +477,7 @@ final class AppModel {
         case .noAddress: L("У сервера не указан адрес")
         case .badIPv6Address: L("Укажите IPv6-адрес сервера в формате [IPv6]:порт.")
         case .noCallLink: L("Для Relay нужна ссылка на звонок")
+        case .vkAccountRequired: L("Для relay нужен аккаунт VK")
         case .noWireGuard: L("Добавьте конфиг WireGuard, чтобы подключиться")
         case .badWireGuard: L("Не удалось разобрать конфиг WireGuard")
         case .invalidRule: L("В профиле маршрутов есть некорректное правило")

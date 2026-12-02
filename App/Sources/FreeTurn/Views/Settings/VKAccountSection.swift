@@ -4,56 +4,52 @@ import FreeTurnKit
 
 struct VKAccountSection: View {
     @Environment(AppModel.self) private var model
-    @State private var login: VKLogin? = VKAccountStore.load()
-    @State private var showingLogin = false
     @State private var busy = false
     @State private var message: String?
 
+    private var signedIn: Bool { model.connection.vkSessionActive }
+
     var body: some View {
         Section {
-            if let login, login.usable() != nil {
-                Text(L("Вход успешен, будет использован текущий аккаунт, вместо анонимного."))
-                LabeledContent(L("Вход")) {
-                    Text(login.signedIn == .distantPast
-                         ? L("Вход выполнен")
-                         : String(format: L("Вход выполнен %@"), login.signedIn.formatted(date: .abbreviated, time: .shortened)))
+            if signedIn {
+                Text(L("Аккаунт VK привязан. Для relay он обязателен."))
+                LabeledContent(L("Вход")) { Text(L("Вход выполнен")) }
+                HStack {
+                    Button(L("Создать ссылку на звонок")) { Task { await createLink() } }
+                        .disabled(busy || model.activeServer == nil)
+                    Button(L("Выйти из VK"), role: .destructive) {
+                        Task { await model.connection.clearVKSession() }
+                        message = nil
+                    }
                 }
-                Button(L("Создать ссылку на звонок")) { Task { await createLink() } }
-                    .disabled(busy || model.activeServer == nil)
-                Button(L("Выйти из VK"), role: .destructive) {
-                    VKAccountStore.clear()
-                    self.login = nil
-                    message = nil
-                }
+                .buttonStyle(.bordered)
             } else {
-                Text(L("Привязать аккаунт VK (фикс ANON_BLOCKED)"))
-                Button(L("Войти в VK")) { showingLogin = true }
+                Text(L("Для relay нужен аккаунт VK."))
+                Button(L("Войти в VK")) { model.presentVKLogin(forConnect: false) }
             }
             if let message {
                 Text(message).font(.callout).textSelection(.enabled)
             }
+            if let error = model.vkLoginError {
+                Text(error).font(.callout).foregroundStyle(.red)
+            }
         } header: {
             Text(L("Аккаунт VK"))
-        }
-        .sheet(isPresented: $showingLogin) {
-            VKLoginSheet { harvested in
-                showingLogin = false
-                guard let harvested else { return }
-                VKAccountStore.save(harvested)
-                login = harvested
-                message = nil
-            }
         }
     }
 
     private func createLink() async {
-        guard let header = login?.usable() else { return }
         guard model.activeServer != nil else {
             message = L("Сначала выберите сервер")
             return
         }
         busy = true
         defer { busy = false }
+        let header = await model.connection.currentVKCookies()
+        guard !header.isEmpty else {
+            message = L("VK не принял сохранённый вход. Войдите снова.")
+            return
+        }
         switch await VKCalls.startCall(cookieHeader: header) {
         case let .success(link):
             model.setActiveCallLink(link)
@@ -74,7 +70,7 @@ struct VKAccountSection: View {
 }
 
 struct VKLoginSheet: View {
-    let onDone: (VKLogin?) -> Void
+    let onDone: (VKWebSession?) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -96,7 +92,7 @@ struct VKLoginSheet: View {
 }
 
 private struct VKLoginWebView: NSViewRepresentable {
-    let onLogin: (VKLogin) -> Void
+    let onLogin: (VKWebSession) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onLogin: onLogin) }
 
@@ -104,6 +100,7 @@ private struct VKLoginWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: config)
+        web.customUserAgent = VKWeb.userAgent
         web.navigationDelegate = context.coordinator
         context.coordinator.webView = web
         if let url = URL(string: "https://vk.ru/") {
@@ -118,12 +115,12 @@ private struct VKLoginWebView: NSViewRepresentable {
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) { coordinator.stop() }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        let onLogin: (VKLogin) -> Void
+        let onLogin: (VKWebSession) -> Void
         weak var webView: WKWebView?
         private var timer: Timer?
         private var done = false
 
-        init(onLogin: @escaping (VKLogin) -> Void) { self.onLogin = onLogin }
+        init(onLogin: @escaping (VKWebSession) -> Void) { self.onLogin = onLogin }
 
         func start() {
             timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: true) { [weak self] _ in
@@ -141,7 +138,7 @@ private struct VKLoginWebView: NSViewRepresentable {
         private func harvest() {
             guard !done, let store = webView?.configuration.websiteDataStore.httpCookieStore else { return }
             store.getAllCookies { [weak self] cookies in
-                guard let self, !self.done, let login = VKLoginHarvest.login(from: cookies) else { return }
+                guard let self, !self.done, let login = VKLoginHarvest.session(from: cookies, userAgent: VKWeb.userAgent) else { return }
                 self.done = true
                 self.stop()
                 DispatchQueue.main.async { self.onLogin(login) }

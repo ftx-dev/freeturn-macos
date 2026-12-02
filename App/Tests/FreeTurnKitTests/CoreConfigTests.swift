@@ -2,14 +2,12 @@ import Foundation
 import Testing
 @testable import FreeTurnKit
 
-private func build(_ edit: (inout Server) -> Void = { _ in }, systemDNS: [String] = ["192.168.1.1"],
-                   advancedCaptcha: Bool = false, vkCookie: String = "") -> [String: Any] {
+private func build(_ edit: (inout Server) -> Void = { _ in }, systemDNS: [String] = ["192.168.1.1"]) -> [String: Any] {
     var s = Server(name: "S")
     s.client.serverAddress = "1.2.3.4:56000"
     s.client.callLink = "L"
     edit(&s)
-    let json = CoreConfig.build(server: s, listenPort: 41000, ownClientId: hex32,
-                                systemDNS: systemDNS, advancedCaptcha: advancedCaptcha, vkCookie: vkCookie)
+    let json = CoreConfig.build(server: s, listenPort: 41000, ownClientId: hex32, systemDNS: systemDNS)
     return try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
 }
 
@@ -37,9 +35,27 @@ private func sub(_ o: [String: Any], _ key: String) -> [String: Any] { o[key] as
     #expect(sub(build { $0.client.provider = "direct"; $0.client.threads = 10 }, "turn")["n"] as? Int == 1)
 }
 
-@Test func coreVKCookieOnlyWhenSignedIn() {
-    #expect(sub(build(), "vk")["cookie"] == nil)
-    #expect(sub(build(vkCookie: " remixsid=sid; p=tok "), "vk")["cookie"] as? String == "remixsid=sid; p=tok")
+@Test func coreVKSectionIsLinksOnly() {
+    #expect(Set(sub(build(), "vk").keys) == ["links", "streamsPerCred", "platform"])
+}
+
+@Test func parallelSendsTheCappedPrefix() {
+    let o = build {
+        $0.client.callLinks = ["a", "b", "c"]
+        $0.client.linkMode = VkLinkMode.parallel
+        $0.client.parallelLinkLimit = 2
+    }
+    #expect(sub(o, "vk")["links"] as? [String] == ["a", "b"])
+}
+
+@Test func fallbackSendsTheIndexedLink() {
+    var s = Server(name: "S")
+    s.client.serverAddress = "1.2.3.4:56000"
+    s.client.callLinks = ["a", "b"]
+    s.client.linkMode = VkLinkMode.fallback
+    let json = CoreConfig.build(server: s, listenPort: 41000, ownClientId: hex32, systemDNS: [], fallbackIndex: 1)
+    let o = try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
+    #expect(sub(o, "vk")["links"] as? [String] == ["b"])
 }
 
 @Test func coreRelayThreadsAndLink() {
@@ -84,17 +100,6 @@ private func sub(_ o: [String: Any], _ key: String) -> [String: Any] { o[key] as
     #expect(sub(build { $0.client.dnsMode = "doh" }, "dns")["mode"] as? String == "doh")
 }
 
-@Test func coreCaptchaFlags() {
-    let auto = sub(build(advancedCaptcha: true), "vk")
-    #expect(auto["autoCaptcha"] as? Bool == true)
-    #expect(auto["advancedCaptcha"] as? Bool == true)
-    #expect(auto["manualCaptcha"] as? Bool == false)
-    let manual = sub(build({ $0.client.manualCaptcha = true }, advancedCaptcha: true), "vk")
-    #expect(manual["manualCaptcha"] as? Bool == true)
-    #expect(manual["advancedCaptcha"] as? Bool == false)
-    #expect(manual["autoCaptcha"] as? Bool == true)
-}
-
 @Test func coreDebugFlag() {
     #expect(sub(build { $0.client.debugMode = true }, "log")["debug"] as? Bool == true)
 }
@@ -110,7 +115,7 @@ private func sub(_ o: [String: Any], _ key: String) -> [String: Any] { o[key] as
     s.opts.obfKey = hex64
     s.opts.obfTimingMs = 20
     let json = CoreConfig.build(server: s, listenPort: 41000, ownClientId: hex32,
-                                systemDNS: ["192.168.1.1"], advancedCaptcha: true)
+                                systemDNS: ["192.168.1.1"])
     let url = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("helper/internal/bridge/testdata/core-config-\(kind).json")

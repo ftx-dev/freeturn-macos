@@ -39,13 +39,13 @@ struct ServerDetailView: View {
                     Text(L("Напрямую")).tag(Provider.direct)
                 }
                 if relay {
-                    secretField(L("Ссылка на звонок"), s.client.callLink, prompt: "https://vk.ru/call/join/…")
+                    callLinksEditor(s)
                 }
             } header: {
                 Text(L("Подключение"))
             } footer: {
                 footnote(L("IPv6-адрес указывайте в квадратных скобках перед портом, например [2001:db8::1]:56000."))
-                if relay { footnote(L("Создайте звонок, скопируйте ссылку и не завершайте его.")) }
+                if relay { footnote(linkModeHint(s.wrappedValue.client.linkMode)) }
             }
 
             if relay {
@@ -107,7 +107,6 @@ struct ServerDetailView: View {
                         Text("TCP").tag(false)
                         Text("UDP").tag(true)
                     }
-                    Toggle(L("Ручной ввод капчи"), isOn: s.client.manualCaptcha)
                     Toggle(L("Альтернативный TURN-узел"), isOn: s.client.magicSwitch)
                     if s.wrappedValue.client.magicSwitch {
                         secretField(L("Адрес TURN-узла"), s.client.magicTurn)
@@ -151,6 +150,98 @@ struct ServerDetailView: View {
         }
         .formStyle(.grouped)
         .disabled(locked)
+    }
+
+    @ViewBuilder private func callLinksEditor(_ server: Binding<Server>) -> some View {
+        let mode = server.wrappedValue.client.linkMode
+        let shown = shownLinks(server.wrappedValue.client)
+        let visible = mode == VkLinkMode.single ? Array(shown.prefix(1)) : shown
+        Picker(L("Режим ссылок"), selection: server.client.linkMode) {
+            Text(L("Одна")).tag(VkLinkMode.single)
+            Text(L("Параллель")).tag(VkLinkMode.parallel)
+            Text(L("Запас")).tag(VkLinkMode.fallback)
+        }
+        ForEach(visible.indices, id: \.self) { index in
+            HStack {
+                secretField(L("Ссылка на звонок"), linkBinding(server, index: index), prompt: "https://vk.ru/call/join/…")
+                if mode != VkLinkMode.single, visible.count > 1 {
+                    Button(role: .destructive) {
+                        var links = shownLinks(server.wrappedValue.client)
+                        guard links.indices.contains(index) else { return }
+                        links.remove(at: index)
+                        writeLinks(links.isEmpty ? [""] : links, to: server)
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(L("Убрать ссылку"))
+                }
+            }
+        }
+        if mode != VkLinkMode.single, shown.count < 8 {
+            Button(L("Ещё ссылка")) {
+                writeLinks(shownLinks(server.wrappedValue.client) + [""], to: server)
+            }
+        }
+        if mode == VkLinkMode.parallel {
+            let count = max(visible.count, 1)
+            let cap = min(max(server.wrappedValue.client.parallelLinkLimit, 1), count)
+            LabeledContent(String(format: L("Макс. ссылок: %d"), cap)) {
+                Slider(
+                    value: Binding(
+                        get: { Double(min(max(server.wrappedValue.client.parallelLinkLimit, 1), count)) },
+                        set: { server.wrappedValue.client.parallelLinkLimit = min(max(Int($0.rounded()), 1), count) }
+                    ),
+                    in: 1...Double(max(count, 2)),
+                    step: 1
+                )
+            }
+        }
+    }
+
+    private func shownLinks(_ client: ClientConfig) -> [String] {
+        client.callLinks.isEmpty ? [client.callLink] : client.callLinks
+    }
+
+    private func linkBinding(_ server: Binding<Server>, index: Int) -> Binding<String> {
+        Binding(
+            get: {
+                let links = shownLinks(server.wrappedValue.client)
+                return links.indices.contains(index) ? links[index] : ""
+            },
+            set: { newValue in
+                var links = shownLinks(server.wrappedValue.client)
+                if server.wrappedValue.client.linkMode == VkLinkMode.single {
+                    if links.isEmpty { links = [newValue] } else { links[0] = newValue }
+                } else {
+                    while links.count <= index { links.append("") }
+                    links[index] = newValue
+                }
+                writeLinks(links, to: server)
+            }
+        )
+    }
+
+    private func writeLinks(_ links: [String], to server: Binding<Server>) {
+        server.wrappedValue.client.callLinks = links
+        server.wrappedValue.client.callLink = links.first {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? ""
+        let cap = max(links.count, 1)
+        if server.wrappedValue.client.parallelLinkLimit > cap {
+            server.wrappedValue.client.parallelLinkLimit = cap
+        }
+    }
+
+    private func linkModeHint(_ mode: String) -> String {
+        switch mode {
+        case VkLinkMode.parallel:
+            L("Ссылки делят потоки. Ползунок задаёт, сколько первых взять.")
+        case VkLinkMode.fallback:
+            L("Если ссылка не отвечает, берётся следующая из списка.")
+        default:
+            L("В звонок уходит только первая ссылка.")
+        }
     }
 
     /// Приватный режим: адреса, ключи и ссылка видны точками, но их можно ввести и заменить.
