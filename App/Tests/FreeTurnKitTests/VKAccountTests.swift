@@ -8,9 +8,8 @@ import Testing
     #expect(VKCookies.login(remixsid: .init(value: "sid", expires: later), p: .init(value: "", expires: later), now: now) == nil)
     let login = VKCookies.login(remixsid: .init(value: "sid", expires: later), p: .init(value: "tok", expires: later.addingTimeInterval(100)), now: now)
     #expect(login?.header == "remixsid=sid; p=tok")
-    #expect(login?.expires == later)
-    #expect(login?.usable(at: later.addingTimeInterval(-1)) == "remixsid=sid; p=tok")
-    #expect(login?.usable(at: later) == nil)
+    #expect(login?.signedIn == now)
+    #expect(login?.usable(at: later) == "remixsid=sid; p=tok")
 }
 
 @Test func vkHarvestIgnoresOtherSites() throws {

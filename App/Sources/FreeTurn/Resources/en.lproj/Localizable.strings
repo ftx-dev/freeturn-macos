@@ -330,6 +330,12 @@
 "Вход" = "Signed in";
 "Сохранён" = "Saved";
 "Действует до %@" = "Valid until %@";
+"Вход выполнен %@" = "Signed in %@";
+"Вход выполнен" = "Signed in";
+"Вход успешен, будет использован текущий аккаунт, вместо анонимного." = "Signed in. This account will be used instead of an anonymous one.";
+"Привязать аккаунт VK (фикс ANON_BLOCKED)" = "Link a VK account (fixes ANON_BLOCKED)";
+"Новая ссылка установлена" = "New link installed";
+"ANON_BLOCKED. Привяжите VK аккаунт в настройках" = "ANON_BLOCKED. Link a VK account in Settings";
 "Создать ссылку на звонок" = "Create a call link";
 "Выйти из VK" = "Sign out of VK";
 "Войти в VK" = "Sign in to VK";

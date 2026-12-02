@@ -420,6 +420,16 @@ final class AppModel {
         }
     }
 
+    private func coreFailureText(_ message: String) -> String {
+        if message.contains("ANON_BLOCKED") {
+            return L("ANON_BLOCKED. Привяжите VK аккаунт в настройках")
+        }
+        if message.contains("SAVED_LOGIN_REJECTED") {
+            return L("VK не принял сохранённый вход. Войдите снова.")
+        }
+        return String(format: L("Ядро: %@"), message)
+    }
+
     func text(for failure: ConnectionFailure) -> String {
         switch failure {
         case .noAddress: L("У сервера не указан адрес")
@@ -432,7 +442,7 @@ final class AppModel {
         case .daemonNotInstalled: L("Нужна фоновая служба")
         case .daemonVersionMismatch: L("Служба устарела")
         case .daemonBusy: L("Службой сейчас управляет другое приложение")
-        case let .core(message): String(format: L("Ядро: %@"), message)
+        case let .core(message): coreFailureText(message)
         case let .engine(message): String(format: L("Туннель: %@"), message)
         }
     }

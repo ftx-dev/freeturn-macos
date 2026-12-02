@@ -11,12 +11,12 @@ struct VKAccountSection: View {
 
     var body: some View {
         Section {
-            Text(L("Без входа ядро берёт анонимные креды звонка. Войдите, и подключение пойдёт от этого аккаунта."))
             if let login, login.usable() != nil {
+                Text(L("Вход успешен, будет использован текущий аккаунт, вместо анонимного."))
                 LabeledContent(L("Вход")) {
-                    Text(login.expires == .distantFuture
-                         ? L("Сохранён")
-                         : String(format: L("Действует до %@"), login.expires.formatted(date: .abbreviated, time: .shortened)))
+                    Text(login.signedIn == .distantPast
+                         ? L("Вход выполнен")
+                         : String(format: L("Вход выполнен %@"), login.signedIn.formatted(date: .abbreviated, time: .shortened)))
                 }
                 Button(L("Создать ссылку на звонок")) { Task { await createLink() } }
                     .disabled(busy || model.activeServer == nil)
@@ -26,6 +26,7 @@ struct VKAccountSection: View {
                     message = nil
                 }
             } else {
+                Text(L("Привязать аккаунт VK (фикс ANON_BLOCKED)"))
                 Button(L("Войти в VK")) { showingLogin = true }
             }
             if let message {
@@ -56,7 +57,7 @@ struct VKAccountSection: View {
         switch await VKCalls.startCall(cookieHeader: header) {
         case let .success(link):
             model.setActiveCallLink(link)
-            message = model.settings.privacyMode ? L("Ссылка записана в активный сервер") : link
+            message = L("Новая ссылка установлена")
         case let .failure(error):
             message = text(error)
         }

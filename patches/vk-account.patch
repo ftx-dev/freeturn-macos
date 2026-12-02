@@ -80,7 +80,7 @@ index 1b62b46..693389d 100644
  		DNS: DNSOpts{Mode: r.DNSMode},
  		Log: LogOpts{Debug: r.Debug},
 diff --git a/internal/provider/vk/internal/vkauth/client.go b/internal/provider/vk/internal/vkauth/client.go
-index 3bfa6a0..66b3d22 100644
+index 3bfa6a0..62c630a 100644
 --- a/internal/provider/vk/internal/vkauth/client.go
 +++ b/internal/provider/vk/internal/vkauth/client.go
 @@ -5,6 +5,7 @@ import (
@@ -99,16 +99,18 @@ index 3bfa6a0..66b3d22 100644
  }
  
  type Client struct {
-@@ -60,6 +62,8 @@ type Client struct {
+@@ -60,6 +62,10 @@ type Client struct {
  	captchaAttempt     int
  	tokenChain         tokenChainFn
  	minFetchIntervalFn func() time.Duration
 +	cookie             string
 +	cookieMint         func(ctx context.Context, link string, streamID int) (string, string, []string, error)
++	cookieRetried      atomic.Bool
++	cookieGaveUp       atomic.Bool
  }
  
  type tokenChainFn func(ctx context.Context, link string, streamID int, creds VKCredentials, jar tlsclient.CookieJar) (string, string, []string, error)
-@@ -88,6 +92,8 @@ func New(cfg Config) *Client {
+@@ -88,6 +94,8 @@ func New(cfg Config) *Client {
  		c.streamsFn = func() int32 { return 1 }
  	}
  	c.tokenChain = c.getTokenChain
@@ -117,13 +119,79 @@ index 3bfa6a0..66b3d22 100644
  	c.minFetchIntervalFn = func() time.Duration {
  		return 3*time.Second + time.Duration(randx.Intn(3000))*time.Millisecond
  	}
-@@ -248,6 +254,11 @@ func (c *Client) fetch(ctx context.Context, link string, streamID int) (string,
+@@ -140,16 +148,29 @@ func (c *Client) GetCredentials(ctx context.Context, link string, streamID int)
+ 		return creds.Username, creds.Password, addrs, nil
+ 	}
+ 
++	if c.cookieGaveUp.Load() {
++		return "", "", nil, ErrSavedLoginRejected
++	}
++
+ 	user, pass, addrs, err := c.fetchSerialized(ctx, link, streamID)
+ 	if err != nil {
++		if c.cookie != "" {
++			c.cookieGaveUp.Store(true)
++		}
+ 		return "", "", nil, err
+ 	}
+ 
++	// A signed-in account is not refreshed on a timer. The token is requested
++	// again only after VK rejects it, and only once.
++	expires := time.Now().Add(CredentialLifetime - CacheSafetyMargin).Round(0)
++	if c.cookie != "" {
++		expires = time.Now().Add(365 * 24 * time.Hour)
++	}
+ 	cache.store(TurnCredentials{
+ 		Username:    user,
+ 		Password:    pass,
+ 		ServerAddrs: addrs,
+-		ExpiresAt:   time.Now().Add(CredentialLifetime - CacheSafetyMargin).Round(0),
++		ExpiresAt:   expires,
+ 		Link:        link,
+ 	})
+ 	return user, pass, orderAddrs(addrs, streamID), nil
+@@ -169,6 +190,16 @@ func orderAddrs(addrs []string, streamID int) []string {
+ 
+ func (c *Client) HandleAuthError(streamID int) bool {
+ 	cache := c.store.Get(streamID)
++	if c.cookie != "" {
++		cache.Invalidate()
++		if c.cookieRetried.Swap(true) {
++			c.cookieGaveUp.Store(true)
++			c.log.Warnf("[STREAM %d] [VK Auth] signed-in account failed again", streamID)
++		} else {
++			c.log.Warnf("[STREAM %d] [VK Auth] signed-in account rejected, requesting a new token", streamID)
++		}
++		return true
++	}
+ 	cacheID := c.store.CacheID(streamID)
+ 	now := time.Now().Unix()
+ 
+@@ -191,6 +222,9 @@ func (c *Client) HandleAuthError(streamID int) bool {
+ 
+ func (c *Client) ResetErrors(streamID int) {
+ 	c.store.Get(streamID).errorCount.Store(0)
++	if c.cookie != "" {
++		c.cookieRetried.Store(false)
++	}
+ }
+ 
+ func (c *Client) DropCredentials(streamID int) {
+@@ -248,6 +282,19 @@ func (c *Client) fetch(ctx context.Context, link string, streamID int) (string,
  
  	c.captchaAttempt = 0
  
 +	if c.cookie != "" {
 +		c.log.Infof("[STREAM %d] [VK Auth] using the signed-in VK account", streamID)
-+		return c.cookieMint(ctx, link, streamID)
++		user, pass, addrs, err := c.cookieMint(ctx, link, streamID)
++		if err != nil && ctx.Err() == nil {
++			c.log.Warnf("[STREAM %d] [VK Auth] signed-in account failed, requesting again: %v", streamID, err)
++			user, pass, addrs, err = c.cookieMint(ctx, link, streamID)
++		}
++		if err != nil {
++			return "", "", nil, fmt.Errorf("%w: %v", ErrSavedLoginRejected, err)
++		}
++		return user, pass, addrs, nil
 +	}
 +
  	var lastErr error
@@ -388,14 +456,15 @@ index 0000000..dcb8e71
 +}
 diff --git a/internal/provider/vk/internal/vkauth/token_cookie_test.go b/internal/provider/vk/internal/vkauth/token_cookie_test.go
 new file mode 100644
-index 0000000..776d37e
+index 0000000..2a0fa07
 --- /dev/null
 +++ b/internal/provider/vk/internal/vkauth/token_cookie_test.go
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,128 @@
 +package vkauth
 +
 +import (
 +	"context"
++	"fmt"
 +	neturl "net/url"
 +	"strings"
 +	"testing"
@@ -484,6 +553,58 @@ index 0000000..776d37e
 +		t.Fatalf("got %s %s %v", user, pass, addrs)
 +	}
 +}
++
++func TestFetchRetriesSignedInAccountOnce(t *testing.T) {
++	n := 0
++	c := newTestClient(t, func(context.Context, string, int, VKCredentials, tlsclient.CookieJar) (string, string, []string, error) {
++		return "", "", nil, nil
++	})
++	c.cookie = "remixsid=a; p=b"
++	c.cookieMint = func(context.Context, string, int) (string, string, []string, error) {
++		n++
++		if n == 1 {
++			return "", "", nil, fmt.Errorf("expired")
++		}
++		return "user", "pass", []string{"1.2.3.4:3478"}, nil
++	}
++	user, _, _, err := c.fetch(context.Background(), "CODE", 1)
++	if err != nil || user != "user" || n != 2 {
++		t.Fatalf("user=%s n=%d err=%v", user, n, err)
++	}
++}
++
++func TestFetchGivesUpAfterSecondSignedInFailure(t *testing.T) {
++	n := 0
++	c := newTestClient(t, func(context.Context, string, int, VKCredentials, tlsclient.CookieJar) (string, string, []string, error) {
++		return "", "", nil, nil
++	})
++	c.cookie = "remixsid=a; p=b"
++	c.cookieMint = func(context.Context, string, int) (string, string, []string, error) {
++		n++
++		return "", "", nil, fmt.Errorf("expired")
++	}
++	_, _, _, err := c.fetch(context.Background(), "CODE", 1)
++	if n != 2 || err == nil || !strings.Contains(err.Error(), "SAVED_LOGIN_REJECTED") {
++		t.Fatalf("n=%d err=%v", n, err)
++	}
++}
+diff --git a/internal/provider/vk/internal/vkauth/types.go b/internal/provider/vk/internal/vkauth/types.go
+index 8131fd1..2485d53 100644
+--- a/internal/provider/vk/internal/vkauth/types.go
++++ b/internal/provider/vk/internal/vkauth/types.go
+@@ -49,7 +49,9 @@ var (
+ 	ErrPersonaBurned         = errors.New("persona burned")
+ 	ErrInvalidJoinLink       = errors.Join(provider.ErrFatalNoStreams, errors.New("INVALID_JOIN_LINK"))
+ 	ErrAnonymousBlocked      = errors.Join(provider.ErrFatalNoStreams, errors.New("ANON_BLOCKED"))
+-	ErrCallFull              = errors.Join(provider.ErrFatalNoStreams, errors.New("CALL_FULL"))
+-	ErrVKAuthFailed          = errors.New("VK authorization failed")
+-	ErrVKRateLimit           = errors.New("VK rate limit")
++	// The saved VK login was rejected twice. The apps ask the user to sign in again.
++	ErrSavedLoginRejected = errors.Join(provider.ErrFatalNoStreams, errors.New("SAVED_LOGIN_REJECTED"))
++	ErrCallFull           = errors.Join(provider.ErrFatalNoStreams, errors.New("CALL_FULL"))
++	ErrVKAuthFailed       = errors.New("VK authorization failed")
++	ErrVKRateLimit        = errors.New("VK rate limit")
+ )
 diff --git a/internal/provider/vk/vk.go b/internal/provider/vk/vk.go
 index a3b3a74..73daeb7 100644
 --- a/internal/provider/vk/vk.go

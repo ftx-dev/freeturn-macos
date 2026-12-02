@@ -5,14 +5,17 @@ import Security
 public struct VKLogin: Equatable, Sendable {
     public var header: String
     public var expires: Date
+    public var signedIn: Date
 
-    public init(header: String, expires: Date) {
+    public init(header: String, expires: Date, signedIn: Date = .distantPast) {
         self.header = header
         self.expires = expires
+        self.signedIn = signedIn
     }
 
-    public func usable(at now: Date = Date()) -> String? {
-        expires > now ? header : nil
+    /// The saved login stays until VK rejects it. The clock does not sign the user out.
+    public func usable(at _: Date = Date()) -> String? {
+        header.isEmpty ? nil : header
     }
 }
 
@@ -44,14 +47,12 @@ public enum VKCookies {
         }
     }
 
-    /// Both cookies are required. Expiry is the earlier of the two; a missing date does not extend the other.
+    /// Both cookies are required. A saved login is kept until VK rejects it.
     public static func login(remixsid: Pair, p: Pair, now: Date = Date()) -> VKLogin? {
         let sid = remixsid.value.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = p.value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sid.isEmpty, !token.isEmpty else { return nil }
-        let expiry = min(remixsid.expires ?? .distantFuture, p.expires ?? .distantFuture)
-        guard expiry > now else { return nil }
-        return VKLogin(header: "remixsid=\(sid); p=\(token)", expires: expiry)
+        return VKLogin(header: "remixsid=\(sid); p=\(token)", expires: .distantFuture, signedIn: now)
     }
 }
 
@@ -67,11 +68,11 @@ public enum VKAccountStore {
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
               let data = item as? Data,
               let login = try? JSONDecoder().decode(Stored.self, from: data) else { return nil }
-        return VKLogin(header: login.header, expires: login.expires)
+        return VKLogin(header: login.header, expires: login.expires, signedIn: login.signedIn ?? .distantPast)
     }
 
     public static func save(_ login: VKLogin) {
-        let data = (try? JSONEncoder().encode(Stored(header: login.header, expires: login.expires))) ?? Data()
+        let data = (try? JSONEncoder().encode(Stored(header: login.header, expires: login.expires, signedIn: login.signedIn))) ?? Data()
         let attrs: [String: Any] = [kSecValueData as String: data]
         if SecItemUpdate(baseQuery() as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
             var query = baseQuery()
@@ -96,6 +97,7 @@ public enum VKAccountStore {
     private struct Stored: Codable {
         var header: String
         var expires: Date
+        var signedIn: Date?
     }
 }
 
@@ -109,6 +111,12 @@ public enum VKCalls {
 
     /// `calls.start` with a token minted from the saved login. The token is not stored.
     public static func startCall(cookieHeader: String, session: URLSession = .shared) async -> Result<String, Failure> {
+        let first = await startCallOnce(cookieHeader: cookieHeader, session: session)
+        if case .success = first { return first }
+        return await startCallOnce(cookieHeader: cookieHeader, session: session)
+    }
+
+    private static func startCallOnce(cookieHeader: String, session: URLSession) async -> Result<String, Failure> {
         let token: String
         switch await webToken(cookieHeader: cookieHeader, session: session) {
         case let .success(value): token = value
@@ -143,6 +151,9 @@ public enum VKCalls {
         req.httpMethod = "POST"
         req.timeoutInterval = 20
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://vk.ru", forHTTPHeaderField: "Origin")
+        req.setValue("https://vk.ru/", forHTTPHeaderField: "Referer")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         req.httpBody = Data("version=1&app_id=6287487".utf8)
         do {
