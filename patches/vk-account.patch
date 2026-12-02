@@ -1,0 +1,520 @@
+diff --git a/internal/config/config.go b/internal/config/config.go
+index f2183c0..69d62b6 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -63,6 +63,9 @@ type VKOpts struct {
+ 	AutoCaptcha     bool
+ 	AdvancedCaptcha bool
+ 	Platform        Platform
++	// Cookie is the logged-in VK session ("remixsid=…; p=…"). Empty keeps the
++	// anonymous credential path.
++	Cookie string
+ }
+ 
+ type ProviderOpts struct {
+diff --git a/internal/config/json.go b/internal/config/json.go
+index f82c5cd..e5e2c0b 100644
+--- a/internal/config/json.go
++++ b/internal/config/json.go
+@@ -55,6 +55,8 @@ type vkJSON struct {
+ 	AutoCaptcha     bool     `json:"autoCaptcha"`
+ 	AdvancedCaptcha bool     `json:"advancedCaptcha"`
+ 	Platform        string   `json:"platform"`
++	// Empty stays out of the default JSON so older clients keep parsing.
++	Cookie string `json:"cookie,omitempty"`
+ }
+ 
+ type obfJSON struct {
+@@ -182,6 +184,7 @@ func (j ClientJSON) toRaw() raw {
+ 		AutoCaptcha:     j.VK.AutoCaptcha,
+ 		AdvancedCaptcha: j.VK.AdvancedCaptcha,
+ 		Platform:        j.VK.Platform,
++		Cookie:          j.VK.Cookie,
+ 
+ 		DNSMode:    j.DNS.Mode,
+ 		DNSServers: strings.Join(j.DNS.Servers, ","),
+diff --git a/internal/config/json_test.go b/internal/config/json_test.go
+index 673266d..985a04e 100644
+--- a/internal/config/json_test.go
++++ b/internal/config/json_test.go
+@@ -78,6 +78,21 @@ func TestParseClientJSONAppliesFields(t *testing.T) {
+ 	}
+ }
+ 
++func TestAccountCookieIsNotAFlag(t *testing.T) {
++	in := `{"peer":"1.2.3.4:5000","vk":{"links":["CODE"],"cookie":"remixsid=secret; p=secret"}}`
++	c, err := ParseClientJSON([]byte(in), "")
++	if err != nil {
++		t.Fatalf("ParseClientJSON() error = %v", err)
++	}
++	if c.VK.Cookie != "remixsid=secret; p=secret" {
++		t.Fatalf("cookie = %q", c.VK.Cookie)
++	}
++	args := strings.Join(ClientArgs(c), " ")
++	if strings.Contains(args, "secret") || strings.Contains(args, "remixsid") {
++		t.Fatalf("cookie leaked into CLI: %s", args)
++	}
++}
++
+ func TestParseClientJSONRunsValidate(t *testing.T) {
+ 	in := `{"peer":"1.2.3.4:5000","vk":{"links":["A"]},` +
+ 		`"obf":{"profile":"none","timingMs":20}}`
+diff --git a/internal/config/raw.go b/internal/config/raw.go
+index 1b62b46..693389d 100644
+--- a/internal/config/raw.go
++++ b/internal/config/raw.go
+@@ -37,6 +37,7 @@ type raw struct {
+ 	AutoCaptcha     bool
+ 	AdvancedCaptcha bool
+ 	Platform        string
++	Cookie          string
+ 
+ 	DNSMode    string
+ 	DNSServers string
+@@ -159,6 +160,7 @@ func assemble(r raw) (*Client, error) {
+ 			AutoCaptcha:     r.AutoCaptcha,
+ 			AdvancedCaptcha: r.AdvancedCaptcha,
+ 			Platform:        platform,
++			Cookie:          strings.TrimSpace(r.Cookie),
+ 		},
+ 		DNS: DNSOpts{Mode: r.DNSMode},
+ 		Log: LogOpts{Debug: r.Debug},
+diff --git a/internal/provider/vk/internal/vkauth/client.go b/internal/provider/vk/internal/vkauth/client.go
+index 3bfa6a0..66b3d22 100644
+--- a/internal/provider/vk/internal/vkauth/client.go
++++ b/internal/provider/vk/internal/vkauth/client.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"net"
++	"strings"
+ 	"sync"
+ 	"sync/atomic"
+ 	"time"
+@@ -32,6 +33,7 @@ type Config struct {
+ 	FingerprintSeed string
+ 	StatePaths      []string
+ 	Log             logx.Logger
++	Cookie          string
+ }
+ 
+ type Client struct {
+@@ -60,6 +62,8 @@ type Client struct {
+ 	captchaAttempt     int
+ 	tokenChain         tokenChainFn
+ 	minFetchIntervalFn func() time.Duration
++	cookie             string
++	cookieMint         func(ctx context.Context, link string, streamID int) (string, string, []string, error)
+ }
+ 
+ type tokenChainFn func(ctx context.Context, link string, streamID int, creds VKCredentials, jar tlsclient.CookieJar) (string, string, []string, error)
+@@ -88,6 +92,8 @@ func New(cfg Config) *Client {
+ 		c.streamsFn = func() int32 { return 1 }
+ 	}
+ 	c.tokenChain = c.getTokenChain
++	c.cookie = strings.TrimSpace(cfg.Cookie)
++	c.cookieMint = c.mintWithCookie
+ 	c.minFetchIntervalFn = func() time.Duration {
+ 		return 3*time.Second + time.Duration(randx.Intn(3000))*time.Millisecond
+ 	}
+@@ -248,6 +254,11 @@ func (c *Client) fetch(ctx context.Context, link string, streamID int) (string,
+ 
+ 	c.captchaAttempt = 0
+ 
++	if c.cookie != "" {
++		c.log.Infof("[STREAM %d] [VK Auth] using the signed-in VK account", streamID)
++		return c.cookieMint(ctx, link, streamID)
++	}
++
+ 	var lastErr error
+ 	burns := 0
+ 	jar := personanet.NewCookieJar()
+diff --git a/internal/provider/vk/internal/vkauth/token_cookie.go b/internal/provider/vk/internal/vkauth/token_cookie.go
+new file mode 100644
+index 0000000..dcb8e71
+--- /dev/null
++++ b/internal/provider/vk/internal/vkauth/token_cookie.go
+@@ -0,0 +1,251 @@
++package vkauth
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	neturl "net/url"
++	"strings"
++
++	"github.com/google/uuid"
++	"github.com/samosvalishe/free-turn-proxy/internal/provider/vk/internal/browserprofile"
++
++	fhttp "github.com/bogdanfinn/fhttp"
++	tlsclient "github.com/bogdanfinn/tls-client"
++)
++
++const (
++	vkWebAppID       = "6287487"
++	vkWebAPIVersion  = "5.280"
++	vkCookieHost     = "vk.ru"
++	vkClientVersion  = "1.1"
++	okAppKeyFallback = "CGMMEJLGDIHBABABA"
++)
++
++// formPost is one VK/OK form call. bearer is sent as Authorization when set.
++type formPost func(ctx context.Context, endpoint string, form neturl.Values, bearer string) (map[string]any, error)
++
++// mintFromCookie exchanges a logged-in session for TURN credentials.
++// The join call carries the account token and no anonymToken.
++func mintFromCookie(ctx context.Context, post formPost, joinLink string) (string, string, []string, error) {
++	joinLink = strings.TrimSpace(joinLink)
++	if joinLink == "" {
++		return "", "", nil, fmt.Errorf("vk account: empty join link")
++	}
++
++	webResp, err := post(ctx, "https://login."+vkCookieHost+"/?act=web_token",
++		neturl.Values{"version": {"1"}, "app_id": {vkWebAppID}}, "")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("web_token: %w", err)
++	}
++	vkToken, _ := respString(webResp, "data", "access_token")
++	if vkToken == "" {
++		return "", "", nil, fmt.Errorf("web_token: VK did not accept the saved login")
++	}
++
++	settingsResp, err := post(ctx, "https://api."+vkCookieHost+"/method/calls.getSettings",
++		neturl.Values{"v": {vkWebAPIVersion}}, vkToken)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("calls.getSettings: %w", err)
++	}
++	if e := vkAPIError(settingsResp); e != "" {
++		return "", "", nil, fmt.Errorf("calls.getSettings: %s", e)
++	}
++	appKey, _ := respString(settingsResp, "response", "settings", "public_key")
++	if appKey == "" {
++		appKey, _ = respString(settingsResp, "response", "public_key")
++	}
++	if appKey == "" {
++		appKey = okAppKeyFallback
++	}
++
++	callResp, err := post(ctx, "https://api."+vkCookieHost+"/method/messages.getCallToken",
++		neturl.Values{"v": {vkWebAPIVersion}, "env": {"production"}}, vkToken)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("messages.getCallToken: %w", err)
++	}
++	if e := vkAPIError(callResp); e != "" {
++		return "", "", nil, fmt.Errorf("messages.getCallToken: %s", e)
++	}
++	authToken, err := respString(callResp, "response", "token")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("messages.getCallToken: no token")
++	}
++	apiBase, err := respString(callResp, "response", "api_base_url")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("messages.getCallToken: no api_base_url")
++	}
++	apiBase = strings.TrimRight(apiBase, "/")
++	if !strings.HasSuffix(apiBase, "/fb.do") {
++		apiBase += "/fb.do"
++	}
++
++	sessionData, _ := json.Marshal(map[string]any{
++		"version":        3,
++		"device_id":      uuid.New().String(),
++		"client_version": vkClientVersion,
++		"client_type":    "SDK_JS",
++		"auth_token":     authToken,
++	})
++	loginResp, err := post(ctx, apiBase, neturl.Values{
++		"method":          {"auth.anonymLogin"},
++		"application_key": {appKey},
++		"format":          {"JSON"},
++		"session_data":    {string(sessionData)},
++	}, "")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("auth.anonymLogin: %w", err)
++	}
++	if e := okAPIError(loginResp); e != "" {
++		return "", "", nil, fmt.Errorf("auth.anonymLogin: %s", e)
++	}
++	sessionKey, err := respString(loginResp, "session_key")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("auth.anonymLogin: no session_key")
++	}
++
++	joinResp, err := post(ctx, apiBase, neturl.Values{
++		"method":          {"vchat.joinConversationByLink"},
++		"session_key":     {sessionKey},
++		"application_key": {appKey},
++		"format":          {"JSON"},
++		"joinLink":        {joinLink},
++		"isVideo":         {"false"},
++		"isAudio":         {"false"},
++		"protocolVersion": {"5"},
++		"capabilities":    {"2F7F"},
++	}, "")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("join: %w", err)
++	}
++	if e := okAPIError(joinResp); e != "" {
++		return "", "", nil, fmt.Errorf("join: %s", e)
++	}
++	user, err := respString(joinResp, "turn_server", "username")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("join: no turn username")
++	}
++	pass, err := respString(joinResp, "turn_server", "credential")
++	if err != nil {
++		return "", "", nil, fmt.Errorf("join: no turn credential")
++	}
++	addrs := turnAddrs(joinResp)
++	if len(addrs) == 0 {
++		return "", "", nil, fmt.Errorf("join: no turn urls")
++	}
++	return user, pass, addrs, nil
++}
++
++func (c *Client) mintWithCookie(ctx context.Context, link string, streamID int) (string, string, []string, error) {
++	profile := c.currentPersona()
++	httpClient, err := c.newTLSClient(profile, nil)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("vk account: %w", err)
++	}
++	user, pass, addrs, err := mintFromCookie(ctx, func(ctx context.Context, endpoint string, form neturl.Values, bearer string) (map[string]any, error) {
++		return c.postForm(ctx, httpClient, profile, endpoint, form, bearer)
++	}, link)
++	if err != nil {
++		c.log.Warnf("[STREAM %d] [VK Auth] signed-in account failed: %v", streamID, err)
++		return "", "", nil, err
++	}
++	c.log.Debugf("[STREAM %d] [VK Auth] signed-in account ok, relays=%d", streamID, len(addrs))
++	return user, pass, addrs, nil
++}
++
++func (c *Client) postForm(ctx context.Context, httpClient tlsclient.HttpClient, profile browserprofile.Profile, endpoint string, form neturl.Values, bearer string) (map[string]any, error) {
++	req, err := fhttp.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(form.Encode()))
++	if err != nil {
++		return nil, err
++	}
++	if parsed, err := neturl.Parse(endpoint); err == nil {
++		req.Host = parsed.Hostname()
++	}
++	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
++	req.Header.Set("Accept", "*/*")
++	req.Header.Set("Origin", "https://"+vkCookieHost)
++	req.Header.Set("Referer", "https://"+vkCookieHost+"/")
++	req.Header.Set("Cookie", c.cookie)
++	if bearer != "" {
++		req.Header.Set("Authorization", "Bearer "+bearer)
++	}
++	browserprofile.ApplyFhttp(req, profile)
++
++	resp, err := httpClient.Do(req)
++	if err != nil {
++		return nil, err
++	}
++	defer func() { _ = resp.Body.Close() }()
++	body, err := io.ReadAll(resp.Body)
++	if err != nil {
++		return nil, err
++	}
++	var out map[string]any
++	if err := json.Unmarshal(body, &out); err != nil {
++		return nil, fmt.Errorf("not json (%d bytes)", len(body))
++	}
++	return out, nil
++}
++
++func respString(resp map[string]any, keys ...string) (string, error) {
++	var cur any = resp
++	for _, k := range keys {
++		m, ok := cur.(map[string]any)
++		if !ok {
++			return "", fmt.Errorf("missing %s", k)
++		}
++		cur = m[k]
++	}
++	s, ok := cur.(string)
++	if !ok || s == "" {
++		return "", fmt.Errorf("missing value")
++	}
++	return s, nil
++}
++
++func vkAPIError(resp map[string]any) string {
++	errObj, ok := resp["error"].(map[string]any)
++	if !ok {
++		return ""
++	}
++	code, _ := errObj["error_code"].(float64)
++	msg, _ := errObj["error_msg"].(string)
++	if code == 0 && msg == "" {
++		return ""
++	}
++	return fmt.Sprintf("error_code=%.0f %s", code, msg)
++}
++
++func okAPIError(resp map[string]any) string {
++	code, ok := resp["error_code"].(float64)
++	if !ok || code == 0 {
++		return ""
++	}
++	msg, _ := resp["error_msg"].(string)
++	return fmt.Sprintf("error_code=%.0f %s", code, msg)
++}
++
++func turnAddrs(resp map[string]any) []string {
++	ts, ok := resp["turn_server"].(map[string]any)
++	if !ok {
++		return nil
++	}
++	urls, ok := ts["urls"].([]any)
++	if !ok {
++		return nil
++	}
++	var out []string
++	for _, u := range urls {
++		s, ok := u.(string)
++		if !ok {
++			continue
++		}
++		clean := strings.Split(s, "?")[0]
++		addr := strings.TrimPrefix(strings.TrimPrefix(clean, "turn:"), "turns:")
++		if addr != "" {
++			out = append(out, addr)
++		}
++	}
++	return out
++}
+diff --git a/internal/provider/vk/internal/vkauth/token_cookie_test.go b/internal/provider/vk/internal/vkauth/token_cookie_test.go
+new file mode 100644
+index 0000000..776d37e
+--- /dev/null
++++ b/internal/provider/vk/internal/vkauth/token_cookie_test.go
+@@ -0,0 +1,92 @@
++package vkauth
++
++import (
++	"context"
++	neturl "net/url"
++	"strings"
++	"testing"
++
++	tlsclient "github.com/bogdanfinn/tls-client"
++)
++
++func TestMintFromCookieUsesAccountNotAnon(t *testing.T) {
++	var join neturl.Values
++	post := func(_ context.Context, endpoint string, form neturl.Values, bearer string) (map[string]any, error) {
++		switch {
++		case strings.Contains(endpoint, "web_token"):
++			return map[string]any{"data": map[string]any{"access_token": "vk-tok"}}, nil
++		case strings.Contains(endpoint, "calls.getSettings"):
++			if bearer != "vk-tok" {
++				t.Fatalf("bearer = %q", bearer)
++			}
++			return map[string]any{"response": map[string]any{"settings": map[string]any{"public_key": "APPKEY"}}}, nil
++		case strings.Contains(endpoint, "messages.getCallToken"):
++			return map[string]any{"response": map[string]any{
++				"token": "call-tok", "api_base_url": "https://calls.okcdn.ru",
++			}}, nil
++		case form.Get("method") == "auth.anonymLogin":
++			if !strings.Contains(form.Get("session_data"), "call-tok") {
++				t.Fatalf("session_data = %s", form.Get("session_data"))
++			}
++			if form.Get("application_key") != "APPKEY" {
++				t.Fatalf("application_key = %s", form.Get("application_key"))
++			}
++			return map[string]any{"session_key": "sess"}, nil
++		case form.Get("method") == "vchat.joinConversationByLink":
++			join = form
++			return map[string]any{"turn_server": map[string]any{
++				"username": "user", "credential": "pass",
++				"urls": []any{"turn:1.2.3.4:3478?transport=udp"},
++			}}, nil
++		default:
++			t.Fatalf("unexpected %s", endpoint)
++			return nil, nil
++		}
++	}
++
++	user, pass, addrs, err := mintFromCookie(context.Background(), post, "CODE")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if user != "user" || pass != "pass" || len(addrs) != 1 || addrs[0] != "1.2.3.4:3478" {
++		t.Fatalf("got %s %s %v", user, pass, addrs)
++	}
++	if join.Get("anonymToken") != "" {
++		t.Fatalf("join sent anonymToken %q", join.Get("anonymToken"))
++	}
++	if join.Get("session_key") != "sess" || join.Get("joinLink") != "CODE" {
++		t.Fatalf("join form = %s", join.Encode())
++	}
++}
++
++func TestMintFromCookieRejectsDeadLogin(t *testing.T) {
++	post := func(context.Context, string, neturl.Values, string) (map[string]any, error) {
++		return map[string]any{"data": map[string]any{}}, nil
++	}
++	_, _, _, err := mintFromCookie(context.Background(), post, "CODE")
++	if err == nil || !strings.Contains(err.Error(), "saved login") {
++		t.Fatalf("err = %v", err)
++	}
++}
++
++func TestFetchUsesSignedInAccount(t *testing.T) {
++	anon := false
++	c := newTestClient(t, func(context.Context, string, int, VKCredentials, tlsclient.CookieJar) (string, string, []string, error) {
++		anon = true
++		return "", "", nil, nil
++	})
++	c.cookie = "remixsid=a; p=b"
++	c.cookieMint = func(context.Context, string, int) (string, string, []string, error) {
++		return "user", "pass", []string{"1.2.3.4:3478"}, nil
++	}
++	user, pass, addrs, err := c.fetch(context.Background(), "CODE", 1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if anon {
++		t.Fatal("anonymous credentials were used")
++	}
++	if user != "user" || pass != "pass" || len(addrs) != 1 {
++		t.Fatalf("got %s %s %v", user, pass, addrs)
++	}
++}
+diff --git a/internal/provider/vk/vk.go b/internal/provider/vk/vk.go
+index a3b3a74..73daeb7 100644
+--- a/internal/provider/vk/vk.go
++++ b/internal/provider/vk/vk.go
+@@ -28,6 +28,9 @@ type Config struct {
+ 	StatePaths      []string
+ 	Log             logx.Logger
+ 	Debug           bool
++	// Cookie is a logged-in VK session. When set, TURN credentials are minted
++	// as that account instead of the anonymous app credentials.
++	Cookie string
+ }
+ 
+ // ManualSolverFunc определяет сигнатуру функции для интерактивного решения капчи.
+@@ -60,6 +63,7 @@ func New(cfg Config, solver ManualSolverFunc) (*Provider, error) {
+ 		FingerprintSeed: cfg.FingerprintSeed,
+ 		StatePaths:      cfg.StatePaths,
+ 		Log:             cfg.Log,
++		Cookie:          cfg.Cookie,
+ 	})
+ 	return &Provider{link: cfg.Link, auth: auth}, nil
+ }
+diff --git a/internal/session/provider.go b/internal/session/provider.go
+index cdad90c..98a30e5 100644
+--- a/internal/session/provider.go
++++ b/internal/session/provider.go
+@@ -76,6 +76,7 @@ func buildProvider(
+ 				StatePaths:      vk.DefaultStatePaths(),
+ 				Log:             logger,
+ 				Debug:           cfg.Log.Debug,
++				Cookie:          cfg.VK.Cookie,
+ 			}, solver)
+ 		}
+ 		if len(cfg.VK.Links) == 1 {

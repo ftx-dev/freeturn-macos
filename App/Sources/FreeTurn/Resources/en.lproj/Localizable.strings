@@ -325,3 +325,17 @@
 "Фоновая служба не установлена." = "The background service is not installed.";
 "Mac и телефон с включённым SOCKS5 Hotspot должны быть в одной Wi-Fi сети; адрес - из QR SOCKS5 Hotspot на телефоне. Если Mac подключён к точке доступа телефона, включите на телефоне «Раздачу через Shizuku» - SOCKS5 не нужен." = "The Mac and the phone with SOCKS5 Hotspot on must be on the same Wi-Fi network; take the address from the SOCKS5 Hotspot QR on the phone. If the Mac is on the phone's own hotspot, turn on Shizuku sharing on the phone instead - no SOCKS5 needed.";
 "Весь трафик Mac - через SOCKS5, например через SOCKS5 Hotspot телефона в той же Wi-Fi сети." = "All Mac traffic through a SOCKS5 proxy, e.g. SOCKS5 Hotspot on a phone on the same Wi-Fi network.";
+"Аккаунт VK" = "VK account";
+"Без входа ядро берёт анонимные креды звонка. Войдите, и подключение пойдёт от этого аккаунта." = "Until you sign in, the core uses anonymous call credentials. After you sign in, the connection uses this account.";
+"Вход" = "Signed in";
+"Сохранён" = "Saved";
+"Действует до %@" = "Valid until %@";
+"Создать ссылку на звонок" = "Create a call link";
+"Выйти из VK" = "Sign out of VK";
+"Войти в VK" = "Sign in to VK";
+"Сначала выберите сервер" = "Choose a server first";
+"Ссылка записана в активный сервер" = "The link was saved to the active server";
+"VK вернул неожиданный ответ" = "VK returned an unexpected response.";
+"VK не принял сохранённый вход. Войдите снова." = "VK did not accept the saved login. Sign in again.";
+"Вход в VK" = "VK sign-in";
+"Войдите в аккаунт VK. Подойдёт отдельный аккаунт, не основной." = "Sign in to a VK account. A separate account is safer than your main one.";

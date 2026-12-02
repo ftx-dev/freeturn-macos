@@ -215,7 +215,15 @@ final class AppModel {
         logs.clear()
         let clientId = (try? store.ownClientId()) ?? ""
         await connection.connect(server: server, profile: routing.profile(for: server),
-                                 settings: settings, ownClientId: clientId)
+                                 settings: settings, ownClientId: clientId,
+                                 vkCookie: VKAccountStore.load()?.usable() ?? "")
+    }
+
+    func setActiveCallLink(_ link: String) {
+        guard var server = activeServer else { return }
+        server.client.callLink = link
+        servers.update(server)
+        persist()
     }
 
     private func stateChanged(_ state: ConnectionState) {

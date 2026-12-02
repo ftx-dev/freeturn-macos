@@ -82,6 +82,8 @@ struct SettingsView: View {
                 }
             }
 
+            VKAccountSection()
+
             Section("CAPTCHA") {
                 Picker(L("Открывать капчу"), selection: $model.settings.captchaTarget) {
                     Text(L("В окне приложения")).tag("window")

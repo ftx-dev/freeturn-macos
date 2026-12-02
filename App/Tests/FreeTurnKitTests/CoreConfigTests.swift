@@ -3,13 +3,13 @@ import Testing
 @testable import FreeTurnKit
 
 private func build(_ edit: (inout Server) -> Void = { _ in }, systemDNS: [String] = ["192.168.1.1"],
-                   advancedCaptcha: Bool = false) -> [String: Any] {
+                   advancedCaptcha: Bool = false, vkCookie: String = "") -> [String: Any] {
     var s = Server(name: "S")
     s.client.serverAddress = "1.2.3.4:56000"
     s.client.callLink = "L"
     edit(&s)
     let json = CoreConfig.build(server: s, listenPort: 41000, ownClientId: hex32,
-                                systemDNS: systemDNS, advancedCaptcha: advancedCaptcha)
+                                systemDNS: systemDNS, advancedCaptcha: advancedCaptcha, vkCookie: vkCookie)
     return try! JSONSerialization.jsonObject(with: Data(json.utf8)) as! [String: Any]
 }
 
@@ -35,6 +35,11 @@ private func sub(_ o: [String: Any], _ key: String) -> [String: Any] { o[key] as
 
 @Test func coreDirectUsesOneThread() {
     #expect(sub(build { $0.client.provider = "direct"; $0.client.threads = 10 }, "turn")["n"] as? Int == 1)
+}
+
+@Test func coreVKCookieOnlyWhenSignedIn() {
+    #expect(sub(build(), "vk")["cookie"] == nil)
+    #expect(sub(build(vkCookie: " remixsid=sid; p=tok "), "vk")["cookie"] as? String == "remixsid=sid; p=tok")
 }
 
 @Test func coreRelayThreadsAndLink() {

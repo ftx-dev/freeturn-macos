@@ -68,7 +68,8 @@ public final class ConnectionController {
         self.portPicker = portPicker
     }
 
-    public func connect(server: Server, profile: RoutingProfile, settings: AppSettings, ownClientId: String) async {
+    public func connect(server: Server, profile: RoutingProfile, settings: AppSettings, ownClientId: String,
+                         vkCookie: String = "") async {
         guard !state.isActive else { return }
         let client = server.client
         let address = client.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -144,7 +145,8 @@ public final class ConnectionController {
             return await teardown(.core("\(error)"))
         }
         let coreConfig = CoreConfig.build(server: server, listenPort: port, ownClientId: ownClientId,
-                                          systemDNS: net.dns, advancedCaptcha: settings.advancedCaptcha)
+                                          systemDNS: net.dns, advancedCaptcha: settings.advancedCaptcha,
+                                          vkCookie: vkCookie)
         core.send(.args(config: coreConfig))
         core.send(.start(config: coreConfig, ifIndex: net.ifIndex, ifIndex6: net.ifIndex6))
 

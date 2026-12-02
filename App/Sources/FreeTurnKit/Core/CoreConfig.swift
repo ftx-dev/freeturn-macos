@@ -8,7 +8,7 @@ public enum CoreConfig {
     static let defaultThreads = 12
 
     public static func build(server: Server, listenPort: Int, ownClientId: String,
-                             systemDNS: [String], advancedCaptcha: Bool) -> String {
+                             systemDNS: [String], advancedCaptcha: Bool, vkCookie: String = "") -> String {
         let c = server.client
         let o = server.opts
         let direct = c.provider == Provider.direct
@@ -34,14 +34,7 @@ public enum CoreConfig {
             ],
             // Локальный порт - для WG/AWG внутри движка; своего туннеля ядро не поднимает.
             "proxy": ["mode": "udp", "listen": "127.0.0.1:\(listenPort)"],
-            "vk": [
-                "links": [c.callLink],
-                "streamsPerCred": c.streamsPerCred > 0 ? c.streamsPerCred : defaultThreads,
-                "manualCaptcha": c.manualCaptcha,
-                "autoCaptcha": true,
-                "advancedCaptcha": advancedCaptcha && !c.manualCaptcha,
-                "platform": "desktop",
-            ],
+            "vk": vkSection(c, advancedCaptcha: advancedCaptcha, cookie: vkCookie),
             "obf": [
                 "profile": o.obfEnabled ? o.obfProfile : ObfProfile.none,
                 "key": o.obfEnabled ? o.obfKey : "",
@@ -54,5 +47,20 @@ public enum CoreConfig {
         ]
         let data = try! JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Пустая cookie не уходит в JSON: старое ядро отвергает незнакомый ключ.
+    private static func vkSection(_ c: ClientConfig, advancedCaptcha: Bool, cookie: String) -> [String: Any] {
+        var vk: [String: Any] = [
+            "links": [c.callLink],
+            "streamsPerCred": c.streamsPerCred > 0 ? c.streamsPerCred : defaultThreads,
+            "manualCaptcha": c.manualCaptcha,
+            "autoCaptcha": true,
+            "advancedCaptcha": advancedCaptcha && !c.manualCaptcha,
+            "platform": "desktop",
+        ]
+        let header = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !header.isEmpty { vk["cookie"] = header }
+        return vk
     }
 }
