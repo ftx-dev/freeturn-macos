@@ -6,8 +6,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Главное окно прячется в тот же момент, когда становится активным (до первой отрисовки),
         // и показывается, когда подложка боковой панели перестроится под тулбар - см. NoOpenAnimation.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { note in
-            guard let window = note.object as? NSWindow, window.identifier?.rawValue == "main" else { return }
+            guard let window = note.object as? NSWindow else { return }
             MainActor.assumeIsolated {
+                // identifier изолирован на главном акторе в SDK раннера.
+                guard window.identifier?.rawValue == "main" else { return }
                 // Тулбар появляется только при показе окна - размер под режим подгоняем ещё раз.
                 WindowMode.apply(compact: AppModel.compactWindowSetting)
                 NoOpenAnimation.revealSoon(window)
