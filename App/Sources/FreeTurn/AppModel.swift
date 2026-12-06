@@ -71,6 +71,9 @@ final class AppModel {
     var vkLoginPresented = false
     var vkLoginError: String?
     private var vkLoginForConnect = false
+    var okLoginPresented = false
+    var okLoginError: String?
+    private var okLoginForConnect = false
     var installingDaemon = false
     var daemonInstallError: String?
     var daemonStatusText = "…"
@@ -110,6 +113,7 @@ final class AppModel {
         }
         connection.onCaptchaChange = { [weak self] request in self?.handleCaptcha(request) }
         connection.onVKAuthRequired = { [weak self] in self?.presentVKLogin(forConnect: true) }
+        connection.onOKAuthRequired = { [weak self] in self?.presentOKLogin(forConnect: true) }
         Task { await self.bootstrapVKSession() }
         connection.onLog = { [weak self] line in self?.log(line) }
         connection.onStateChange = { [weak self] state in self?.stateChanged(state) }
@@ -240,30 +244,46 @@ final class AppModel {
         }
     }
 
+    func presentOKLogin(forConnect: Bool) {
+        okLoginForConnect = forConnect
+        okLoginPresented = true
+    }
+
+    func completeOKLogin(_ session: VKWebSession?) async {
+        okLoginPresented = false
+        guard let session else {
+            if okLoginForConnect { connection.cancelOKAuth() }
+            return
+        }
+        okLoginError = await connection.setOKSession(cookies: session.cookies, userAgent: session.userAgent)
+        if okLoginError == nil && okLoginForConnect && !connection.state.isActive {
+            await connect()
+        }
+    }
+
     private func bootstrapVKSession() async {
         if let saved = VKAccountStore.load()?.usable() {
             _ = await connection.setVKSession(cookies: saved, userAgent: VKWeb.userAgent)
             if connection.vkSessionActive { VKAccountStore.clear() }
         }
         await connection.refreshVKSession()
+        await connection.refreshOKSession()
     }
 
+    /// Новая ссылка VK из аккаунта: встаёт первой в наборе VK, сервис сервера - VK.
     func setActiveCallLink(_ link: String) {
         guard var server = activeServer else { return }
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var links = server.client.savedCallLinks()
+        var links = server.client.callLinks(for: ProviderOrigin.vk)
         if server.client.linkMode == VkLinkMode.single || links.isEmpty {
             links = [trimmed]
         } else {
             links.removeAll { $0 == trimmed }
             links.insert(trimmed, at: 0)
         }
-        server.client.callLinks = links
-        server.client.callLink = trimmed
-        if server.client.parallelLinkLimit > links.count {
-            server.client.parallelLinkLimit = links.count
-        }
+        server.client.setCallLinks(links, for: ProviderOrigin.vk)
+        server.client.providerOrigin = ProviderOrigin.vk
         servers.update(server)
         persist()
     }
@@ -411,7 +431,7 @@ final class AppModel {
     /// Секреты активного сервера, которые не ловятся по виду: ключи WireGuard, ссылка на звонок.
     private var secrets: [String] {
         guard let server = activeServer else { return [] }
-        var list = [server.client.callLink, server.opts.obfKey, server.client.clientId]
+        var list = server.client.allCallLinks() + [server.opts.obfKey, server.client.clientId]
         if let wg = try? WGConfig.parse(server.client.wireGuardConfig) {
             list.append(wg.privateKey)
             list += wg.peers.compactMap(\.presharedKey)
@@ -431,6 +451,13 @@ final class AppModel {
 
     private func perform(_ action: CaptchaAction) {
         switch action {
+        case let .showWindow(url) where CaptchaURL.isVK(url):
+            autoCaptcha.clear()
+            // Капчу VK решает человек: токен - в ядро, закрытое окно - отказ.
+            captchaWindow.show(url: url, onToken: { [weak self] token in
+                self?.connection.answerCaptcha(token: token)
+                self?.captchaWindow.close()
+            }, onUserClose: { [weak self] in self?.connection.answerCaptcha(token: "") })
         case let .showWindow(url):
             autoCaptcha.clear()
             captchaWindow.show(url: url) {}
@@ -466,6 +493,9 @@ final class AppModel {
         if message.contains("ANON_BLOCKED") {
             return L("ANON_BLOCKED. Привяжите VK аккаунт в настройках")
         }
+        if message.contains("OK: sign in") {
+            return L("OK не принял вход. Войдите в аккаунт OK снова.")
+        }
         if message.contains("SAVED_LOGIN_REJECTED") {
             return L("VK не принял сохранённый вход. Войдите снова.")
         }
@@ -478,6 +508,7 @@ final class AppModel {
         case .badIPv6Address: L("Укажите IPv6-адрес сервера в формате [IPv6]:порт.")
         case .noCallLink: L("Для Relay нужна ссылка на звонок")
         case .vkAccountRequired: L("Для relay нужен аккаунт VK")
+        case .okAccountRequired: L("Для звонков OK нужен аккаунт OK")
         case .noWireGuard: L("Добавьте конфиг WireGuard, чтобы подключиться")
         case .badWireGuard: L("Не удалось разобрать конфиг WireGuard")
         case .invalidRule: L("В профиле маршрутов есть некорректное правило")

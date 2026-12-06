@@ -43,6 +43,16 @@ public struct ClientConfig: Codable, Equatable, Sendable {
     /// Сколько первых ссылок отдать ядру в режиме параллельности.
     public var parallelLinkLimit = 1
     public var provider = Provider.relay
+    /// Сервис реле (ProviderOrigin); смысл есть только у relay.
+    public var providerOrigin = ProviderOrigin.vk
+    /// Ссылки OK; callLink/callLinks - ссылки VK.
+    public var okCallLinks: [String] = []
+    /// Ссылка на встречу Яндекс Телемоста (одна).
+    public var telemostCallLinks: [String] = []
+    /// Гостевые ссылки VK WorkSpace.
+    public var workspaceCallLinks: [String] = []
+    /// Режим потока встречи Телемоста (TelemostPerf).
+    public var telemostPerf = TelemostPerf.balanced
     public var threads = 12
     public var streamsPerCred = 12
     public var useUdp = false
@@ -76,6 +86,12 @@ public struct ClientConfig: Codable, Equatable, Sendable {
         parallelLinkLimit = max(c.value(.parallelLinkLimit, d.parallelLinkLimit), 1)
         let p = c.value(.provider, d.provider)
         provider = Provider.values.contains(p) ? p : Provider.relay
+        providerOrigin = ProviderOrigin.normalize(c.value(.providerOrigin, d.providerOrigin))
+        okCallLinks = c.value(.okCallLinks, d.okCallLinks)
+        telemostCallLinks = c.value(.telemostCallLinks, d.telemostCallLinks)
+        workspaceCallLinks = c.value(.workspaceCallLinks, d.workspaceCallLinks)
+        let perf = c.value(.telemostPerf, d.telemostPerf)
+        telemostPerf = TelemostPerf.values.contains(perf) ? perf : TelemostPerf.balanced
         threads = c.value(.threads, d.threads)
         streamsPerCred = c.value(.streamsPerCred, d.streamsPerCred)
         useUdp = c.value(.useUdp, d.useUdp)

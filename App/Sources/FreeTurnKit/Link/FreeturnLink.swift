@@ -5,6 +5,7 @@ public enum LinkError: Error, Equatable {
 }
 
 /// Share-ссылка `freeturn://base64url(JSON)`, формат ядра (docs/uri.md) и Android-клиента.
+/// С несколькими ссылками на звонки - `freeturnx://` с тем же JSON и списком `links`.
 public struct FreeturnLink: Equatable, Sendable {
     public var provider = ""
     public var peer = ""
@@ -24,18 +25,33 @@ public struct FreeturnLink: Equatable, Sendable {
     /// Ссылка на звонок владельца - опционально.
     public var callLink = ""
     public var wgConf = ""
+    /// Несколько ссылок (разных сервисов, сервис - по домену); пусто - только callLink.
+    public var callLinks: [String] = []
 
     public static let scheme = "freeturn://"
+    /// Та же ссылка с несколькими ссылками на звонки.
+    public static let schemeMulti = "freeturnx://"
     public static let version = 1
 
+    /// Все ссылки на звонки из ссылки.
+    public var allCallLinks: [String] {
+        (callLinks.isEmpty ? [callLink] : callLinks)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    private static func schemeOf(_ s: String) -> String? {
+        let lower = s.lowercased()
+        return [schemeMulti, scheme].first { lower.hasPrefix($0) }
+    }
+
     public static func looksLikeLink(_ raw: String) -> Bool {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix(scheme)
+        schemeOf(raw.trimmingCharacters(in: .whitespacesAndNewlines)) != nil
     }
 
     public static func parse(_ raw: String) throws -> FreeturnLink {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard looksLikeLink(trimmed) else { throw LinkError.invalidScheme }
-        var payload = String(trimmed.dropFirst(scheme.count))
+        guard let prefix = schemeOf(trimmed) else { throw LinkError.invalidScheme }
+        var payload = String(trimmed.dropFirst(prefix.count))
         while payload.hasSuffix("=") { payload.removeLast() }
         guard !payload.isEmpty else { throw LinkError.emptyPayload }
 
@@ -68,7 +84,9 @@ public struct FreeturnLink: Equatable, Sendable {
         link.dnsServers = str("dnss")
         link.manualCaptcha = bool("mcap")
         link.name = str("name")
-        link.callLink = str("vk")
+        link.callLinks = (o["links"] as? [Any] ?? []).compactMap { $0 as? String }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        link.callLink = str("vk").isEmpty ? (link.callLinks.first ?? "") : str("vk")
         link.wgConf = str("wg")
         return link
     }
@@ -94,12 +112,14 @@ extension FreeturnLink {
         if !dnsServers.isEmpty { fields.append(("dnss", quote(dnsServers))) }
         if manualCaptcha { fields.append(("mcap", "true")) }
         if !name.isEmpty { fields.append(("name", quote(name))) }
-        if !callLink.isEmpty { fields.append(("vk", quote(callLink))) }
+        let links = allCallLinks
+        if let first = links.first { fields.append(("vk", quote(first))) }
         if !wgConf.isEmpty { fields.append(("wg", quote(wgConf))) }
+        if links.count > 1 { fields.append(("links", "[" + links.map(quote).joined(separator: ",") + "]")) }
         let json = "{" + fields.map { "\"\($0.0)\":\($0.1)" }.joined(separator: ",") + "}"
         let b64 = Data(json.utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        return Self.scheme + b64
+        return (links.count > 1 ? Self.schemeMulti : Self.scheme) + b64
     }
 
     /// Минимальное JSON-экранирование, как у Android: кавычки, обратная косая, управляющие символы.

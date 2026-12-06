@@ -44,7 +44,7 @@ do {
         server.client.tunnelTransport = TunnelTransport.wireguard
     }
     guard server.client.wireGuardActive else { fail("в ссылке нет конфига WireGuard - передайте --wg <file>") }
-    if draft.needsCallLink, server.client.callLink.isEmpty { fail("для Relay нужна --call-link") }
+    if draft.needsCallLink, server.client.savedCallLinks().isEmpty { fail("для Relay нужна --call-link") }
     guard let net = SystemNetwork.current() else { fail("не найден физический сетевой интерфейс") }
 
     let store = Store(directory: outDir)

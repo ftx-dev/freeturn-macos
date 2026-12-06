@@ -19,7 +19,7 @@ public enum CoreConfig {
             : c.useCarrierDns ? systemDNS
             : []
 
-        let config: [String: Any] = [
+        var config: [String: Any] = [
             "peer": c.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines),
             "clientId": c.clientId.isEmpty ? ownClientId : c.clientId,
             "subUrl": "",
@@ -45,16 +45,22 @@ public enum CoreConfig {
             "log": ["debug": c.debugMode],
             "tunnel": ["mode": "none", "config": "", "mtu": tunnelMTU],
         ]
+        // Сервис реле; с direct ядро origin отвергает.
+        if !direct { config["providerOrigin"] = c.providerOrigin }
         let data = try! JSONSerialization.data(withJSONObject: config, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Ядро 5.0.0 принимает только эти ключи. Сессия VK живёт в vk_session.json, не здесь.
+    /// Ядро принимает только эти ключи. Сессии VK и OK живут в state dir ядра, не здесь.
     private static func vkSection(_ c: ClientConfig, fallbackIndex: Int) -> [String: Any] {
-        [
+        var vk: [String: Any] = [
             "links": c.linksSentToCore(fallbackIndex: fallbackIndex),
             "streamsPerCred": c.streamsPerCred > 0 ? c.streamsPerCred : defaultThreads,
             "platform": "desktop",
         ]
+        if c.provider == Provider.relay, c.providerOrigin == ProviderOrigin.telemost, c.telemostPerf != TelemostPerf.balanced {
+            vk["telemostPerf"] = c.telemostPerf
+        }
+        return vk
     }
 }

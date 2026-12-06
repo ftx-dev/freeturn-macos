@@ -8,6 +8,27 @@ public enum CaptchaURL {
               let host = c.host?.lowercased() else { return false }
         return host == "127.0.0.1" || host == "localhost"
     }
+
+    /// Капча VK (гость VK WorkSpace): настоящая https-страница сервисов VK, её решает человек.
+    public static func isVK(_ url: String) -> Bool {
+        guard let c = URLComponents(string: url), c.scheme?.lowercased() == "https",
+              c.user == nil, c.password == nil, let host = c.host?.lowercased() else { return false }
+        return ["vk.com", "vk.ru", "myteam.mail.ru", "vkteams.com"].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    /// success_token из ответа проверки VK (JSON) или из адреса перехода.
+    public static func successToken(in text: String) -> String? {
+        for pattern in [#""success_token"\s*:\s*"([^"]+)""#, #"[?&#]success_token=([^&#]+)"#] {
+            if let m = text.range(of: pattern, options: .regularExpression) {
+                let found = String(text[m])
+                if let r = found.range(of: #"(?<=["=])[^"&#=]+(?="?$)"#, options: .regularExpression) {
+                    let token = String(found[r]).removingPercentEncoding ?? String(found[r])
+                    if !token.isEmpty { return token }
+                }
+            }
+        }
+        return nil
+    }
 }
 
 public enum CaptchaAction: Equatable, Sendable {
@@ -38,16 +59,19 @@ public struct CaptchaPresenter: Sendable {
             manualURL = nil
             return .dismiss
         }
-        guard CaptchaURL.isLocal(captcha.url), captcha.url != shownURL else { return .none }
+        let vk = CaptchaURL.isVK(captcha.url)
+        guard CaptchaURL.isLocal(captcha.url) || vk, captcha.url != shownURL else { return .none }
         shownURL = captcha.url
-        manualURL = captcha.manual ? captcha.url : nil
+        manualURL = captcha.manual || vk ? captcha.url : nil
+        // Токен капчи VK возвращает только окно приложения, браузер его не отдаст.
+        if vk { return .showWindow(captcha.url) }
         guard captcha.manual else { return .loadHidden(captcha.url) }
         return present(captcha.url, target: target)
     }
 
     /// Окно закрыли руками: тот же адрес сам больше не всплывёт (он уже показан), но открыть его снова можно.
     public func reopenAction(target: String) -> CaptchaAction {
-        manualURL.map { present($0, target: target) } ?? .none
+        manualURL.map { CaptchaURL.isVK($0) ? .showWindow($0) : present($0, target: target) } ?? .none
     }
 
     private func present(_ url: String, target: String) -> CaptchaAction {

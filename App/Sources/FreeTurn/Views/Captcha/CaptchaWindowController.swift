@@ -11,9 +11,9 @@ final class CaptchaWindowController: NSObject, NSWindowDelegate {
     /// Окно закрываем мы сами (капча решена), а не пользователь.
     private var closingProgrammatically = false
 
-    func show(url: String, onUserClose: @escaping () -> Void) {
+    func show(url: String, onToken: ((String) -> Void)? = nil, onUserClose: @escaping () -> Void) {
         close()
-        let web = CaptchaWeb(url: url)
+        let web = CaptchaWeb(url: url, onToken: onToken)
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 640),
                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = L("Проверка на робота")

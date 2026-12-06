@@ -9,7 +9,7 @@ import (
 
 // Эталоны пишет Swift (CoreConfig.build); здесь их принимает настоящий декодер ядра.
 func TestSwiftFixtureAccepted(t *testing.T) {
-	for _, name := range []string{"testdata/core-config-direct.json", "testdata/core-config-relay.json"} {
+	for _, name := range []string{"testdata/core-config-direct.json", "testdata/core-config-relay.json", "testdata/core-config-ok.json", "testdata/core-config-telemost.json"} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)

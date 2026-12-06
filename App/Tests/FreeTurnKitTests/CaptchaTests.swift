@@ -60,12 +60,14 @@ private func manual(_ url: String = page) -> CaptchaRequest { CaptchaRequest(url
     #expect(b.action(for: CaptchaRequest(url: page, manual: false), target: "browser") == .loadHidden(page))
 }
 
-// Внешний адрес не открываем ни в окне, ни в браузере: ядро показывает только свою локальную страницу.
+// Внешний адрес не открываем ни в окне, ни в браузере: только локальная страница ядра или капча VK.
 @Test func nonLocalUrlNeverShown() {
     var p = CaptchaPresenter()
     for target in ["window", "browser"] {
         #expect(p.action(for: manual("http://evil.com:8765/x"), target: target) == .none)
-        #expect(p.action(for: CaptchaRequest(url: "https://vk.com/captcha", manual: false), target: target) == .none)
+        #expect(p.action(for: CaptchaRequest(url: "https://evil.com/captcha", manual: false), target: target) == .none)
+        #expect(p.action(for: manual("http://vk.com/captcha"), target: target) == .none)
+        #expect(p.action(for: manual("https://vk.com.evil.com/captcha"), target: target) == .none)
     }
     #expect(!p.needsAttention)
     #expect(p.reopenAction(target: "window") == .none)
@@ -89,4 +91,27 @@ private func manual(_ url: String = page) -> CaptchaRequest { CaptchaRequest(url
     _ = p.action(for: manual(), target: "window")
     #expect(p.action(for: CaptchaRequest(url: page2, manual: false), target: "window") == .loadHidden(page2))
     #expect(!p.needsAttention)
+}
+
+// Капча VK (гость WorkSpace) отдаёт токен только окну приложения - даже если выбран браузер.
+@Test func vkCaptchaAlwaysInWindow() {
+    var p = CaptchaPresenter()
+    let page = "https://id.vk.com/not_robot_captcha?sid=1"
+    #expect(p.action(for: manual(page), target: "browser") == .showWindow(page))
+    #expect(p.needsAttention)
+    #expect(p.reopenAction(target: "browser") == .showWindow(page))
+    #expect(p.action(for: nil, target: "browser") == .dismiss)
+}
+
+@Test func vkCaptchaHosts() {
+    #expect(CaptchaURL.isVK("https://id.vk.com/captcha"))
+    #expect(CaptchaURL.isVK("https://calls.myteam.mail.ru/x"))
+    #expect(!CaptchaURL.isVK("https://user:pw@vk.com/"))
+    #expect(!CaptchaURL.isVK("https://notvk.com/"))
+}
+
+@Test func successTokenFromResponseOrRedirect() {
+    #expect(CaptchaURL.successToken(in: #"{"response":{"success_token":"abc.DEF-1"}}"#) == "abc.DEF-1")
+    #expect(CaptchaURL.successToken(in: "https://id.vk.com/x?a=1&success_token=tok%3D1&b=2") == "tok=1")
+    #expect(CaptchaURL.successToken(in: "https://id.vk.com/x?a=1") == nil)
 }

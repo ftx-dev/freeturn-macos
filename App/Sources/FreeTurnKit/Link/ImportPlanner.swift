@@ -5,13 +5,15 @@ public enum ImportError: Error, Equatable {
     /// TCP-режим для Xray работает только через локальный порт, которого в клиенте нет.
     case tcpModeUnsupported
     case badObf
+    /// Ссылка на звонок чужого сервиса - ядро её не обслужит.
+    case foreignCallLink
 }
 
 /// Ссылка, проверенная и сверенная с уже сохранёнными серверами - то, что видит панель импорта.
 public struct ImportDraft: Equatable, Sendable {
     public var link: FreeturnLink
     public var suggestedName: String
-    /// Ссылка на звонок из самой ссылки (её можно заменить своей).
+    /// Ссылки на звонки из самой ссылки, по одной в строке (их можно заменить своими).
     public var callLink: String
     public var duplicateAddress: Bool
     public var duplicateConf: Bool
@@ -29,12 +31,14 @@ public enum ImportPlanner {
             }
         }
 
+        guard !link.allCallLinks.contains(where: ProviderOrigin.isForeign) else { throw ImportError.foreignCallLink }
+
         let conf = link.wgConf.trimmingCharacters(in: .whitespacesAndNewlines)
         let host = link.peer.split(separator: ":").first.map(String.init) ?? link.peer
         return ImportDraft(
             link: link,
             suggestedName: link.name.isEmpty ? host : link.name,
-            callLink: link.callLink.trimmingCharacters(in: .whitespacesAndNewlines),
+            callLink: link.allCallLinks.joined(separator: "\n"),
             duplicateAddress: existing.contains {
                 $0.client.serverAddress.caseInsensitiveCompare(link.peer) == .orderedSame
             },
@@ -53,8 +57,11 @@ public enum ImportPlanner {
 
         var client = ClientConfig()
         client.serverAddress = link.peer
-        client.callLink = callLink.trimmingCharacters(in: .whitespacesAndNewlines)
         client.provider = link.provider
+        // Сервис - по домену первой ссылки, остальные расходятся по своим сервисам.
+        // Голый код звонка - VK: все ссылки до других сервисов были VK.
+        let links = CallLinkSplit.split(callLink)
+        client.placeCallLinksByDomain(links, fallback: links.first.flatMap(ProviderOrigin.from(link:)) ?? ProviderOrigin.vk)
         client.useUdp = link.transport == "udp"
         if link.n > 0 { client.threads = link.n }
         if link.streamsPerCred > 0 { client.streamsPerCred = link.streamsPerCred }

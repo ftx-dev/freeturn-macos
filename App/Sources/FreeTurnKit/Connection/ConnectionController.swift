@@ -5,7 +5,7 @@ import Observation
 public enum ConnectionFailure: Equatable, Sendable {
     case noAddress, badIPv6Address, noCallLink, noWireGuard, badWireGuard, invalidRule, noNetwork
     case daemonNotInstalled, daemonVersionMismatch, daemonBusy
-    case vkAccountRequired
+    case vkAccountRequired, okAccountRequired
     case core(String)
     case engine(String)
 }
@@ -38,9 +38,12 @@ public final class ConnectionController {
     public private(set) var stats = TrafficStats()
     public private(set) var connectedSince: Date?
     public private(set) var captcha: CaptchaRequest?
-    /// Ядро 5.0.0 хранит сессию VK. Relay без неё не стартует.
+    /// Ядро хранит сессию VK. Relay через VK без неё не стартует.
     public private(set) var vkSessionActive = false
     public private(set) var vkAuthRequired = false
+    /// Сессия OK в ядре. Relay через OK без неё не стартует.
+    public private(set) var okSessionActive = false
+    public private(set) var okAuthRequired = false
     public private(set) var coreVersion = ""
     /// Эквивалентная CLI-команда ядра - для экрана отладки.
     public private(set) var launchArgs = ""
@@ -52,6 +55,8 @@ public final class ConnectionController {
     @ObservationIgnored public var onCaptchaChange: ((CaptchaRequest?) -> Void)?
     /// Relay требует вход, или ядро отвергло сохранённую сессию.
     @ObservationIgnored public var onVKAuthRequired: (() -> Void)?
+    /// Relay через OK требует вход в аккаунт OK.
+    @ObservationIgnored public var onOKAuthRequired: (() -> Void)?
 
     @ObservationIgnored private let makeCore: () -> CoreControlling
     @ObservationIgnored private let makeEngine: () -> EngineControlling
@@ -90,10 +95,17 @@ public final class ConnectionController {
             return fail(.badIPv6Address)
         }
         if client.provider == Provider.relay, client.savedCallLinks().isEmpty { return fail(.noCallLink) }
-        if client.provider == Provider.relay && !vkSessionActive {
+        switch client.requiredAccount {
+        case ProviderOrigin.vk? where !vkSessionActive:
             vkAuthRequired = true
             onVKAuthRequired?()
             return
+        case ProviderOrigin.ok? where !okSessionActive:
+            okAuthRequired = true
+            onOKAuthRequired?()
+            return
+        default:
+            break
         }
         guard client.wireGuardActive else { return fail(.noWireGuard) }
         guard let wg = try? WGConfig.parse(client.wireGuardConfig) else { return fail(.badWireGuard) }
@@ -233,8 +245,12 @@ public final class ConnectionController {
             finishVKReply(event)
         case .vkCookies:
             finishVKReply(event)
+        case let .okStatus(active):
+            okSessionActive = active
+            if active { okAuthRequired = false }
+            finishVKReply(event)
         case let .error(cmd, err):
-            if cmd.hasPrefix("vk") {
+            if Self.isSessionCommand(cmd) {
                 finishVKReply(event)
                 onLog?(LogLine(level: .error, source: .core, text: "\(cmd): \(err)"))
             } else if cmd == "start" {
@@ -313,6 +329,64 @@ public final class ConnectionController {
     }
 
     func noteVKSession(active: Bool) { vkSessionActive = active }
+    func noteOKSession(active: Bool) { okSessionActive = active }
+
+    /// Ответ на капчу VK: токен со страницы или пустая строка - окно закрыли.
+    public func answerCaptcha(token: String) {
+        core?.send(.captcha(token: token))
+        if token.isEmpty { setCaptcha(nil) }
+    }
+
+    public func refreshOKSession() async {
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { return }
+            proc.send(.okStatus)
+            if case let .okStatus(active)? = await self.waitVKReply() {
+                self.okSessionActive = active
+            }
+        }
+    }
+
+    /// nil - сессия OK принята ядром.
+    public func setOKSession(cookies: String, userAgent: String) async -> String? {
+        var failure: String?
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { failure = "core"; return }
+            proc.send(.okSet(cookies: cookies, userAgent: userAgent))
+            switch await self.waitVKReply() {
+            case let .okStatus(active):
+                self.okSessionActive = active
+                if active { self.okAuthRequired = false } else { failure = "OK" }
+            case let .error(_, err):
+                failure = err
+            default:
+                failure = "OK"
+            }
+        }
+        return failure
+    }
+
+    public func clearOKSession() async {
+        await enqueueVK {
+            let (proc, temporary) = self.openSessionCore()
+            defer { if temporary { proc?.terminate() } }
+            guard let proc else { return }
+            proc.send(.okClear)
+            if case .okStatus? = await self.waitVKReply() {
+                self.okSessionActive = false
+            }
+        }
+    }
+
+    public func cancelOKAuth() {
+        guard okAuthRequired else { return }
+        okAuthRequired = false
+        if !state.isActive { state = .failed(.okAccountRequired) }
+    }
 
     public func refreshVKSession() async {
         await enqueueVK {
@@ -441,11 +515,13 @@ public final class ConnectionController {
 
     private static func isVKReply(_ event: CoreEvent) -> Bool {
         switch event {
-        case .vkStatus, .vkCookies: true
-        case let .error(cmd, _) where cmd.hasPrefix("vk"): true
+        case .vkStatus, .vkCookies, .okStatus: true
+        case let .error(cmd, _) where isSessionCommand(cmd): true
         default: false
         }
     }
+
+    private static func isSessionCommand(_ cmd: String) -> Bool { cmd.hasPrefix("vk") || cmd.hasPrefix("ok") }
 
     private func setCaptcha(_ request: CaptchaRequest?) {
         guard request != captcha else { return }
@@ -468,6 +544,7 @@ public final class ConnectionController {
         self.engine = nil
         self.core = nil
         vkAuthRequired = false
+        okAuthRequired = false
         finishVKReply(nil)
         await engine?.stop()
         engine?.close()

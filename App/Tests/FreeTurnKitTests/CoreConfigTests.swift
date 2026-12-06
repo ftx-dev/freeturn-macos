@@ -27,8 +27,36 @@ private func sub(_ o: [String: Any], _ key: String) -> [String: Any] { o[key] as
 
 // Декодер ядра строгий: лишний ключ - отказ, kcp вне tcp-режима - отказ.
 @Test func coreTopLevelKeysExact() {
-    #expect(Set(build().keys) == ["peer", "clientId", "subUrl", "provider", "routes",
-                                  "turn", "proxy", "vk", "obf", "dns", "log", "tunnel"])
+    let base: Set<String> = ["peer", "clientId", "subUrl", "provider", "routes",
+                             "turn", "proxy", "vk", "obf", "dns", "log", "tunnel"]
+    #expect(Set(build().keys) == base.union(["providerOrigin"]))
+    // С direct ядро отвергает providerOrigin.
+    #expect(Set(build { $0.client.provider = "direct" }.keys) == base)
+}
+
+@Test func coreSendsLinksOfTheChosenService() {
+    let o = build {
+        $0.client.providerOrigin = ProviderOrigin.ok
+        $0.client.okCallLinks = ["https://ok.ru/joincall/a", "", "https://ok.ru/joincall/b"]
+        $0.client.linkMode = VkLinkMode.parallel
+        $0.client.parallelLinkLimit = 5
+    }
+    #expect(o["providerOrigin"] as? String == "ok.ru")
+    #expect(sub(o, "vk")["links"] as? [String] == ["https://ok.ru/joincall/a", "https://ok.ru/joincall/b"])
+}
+
+@Test func telemostIsOneLinkAndSendsPerfOnlyWhenNotDefault() {
+    let o = build {
+        $0.client.providerOrigin = ProviderOrigin.telemost
+        $0.client.telemostCallLinks = ["https://telemost.yandex.ru/j/1"]
+        $0.client.linkMode = VkLinkMode.parallel
+    }
+    #expect(sub(o, "vk")["links"] as? [String] == ["https://telemost.yandex.ru/j/1"])
+    #expect(sub(o, "vk")["telemostPerf"] == nil)
+    let fast = build { $0.client.providerOrigin = ProviderOrigin.telemost; $0.client.telemostPerf = TelemostPerf.fast }
+    #expect(sub(fast, "vk")["telemostPerf"] as? String == "fast")
+    // Режим Телемоста не уходит другим сервисам: ядро отвергло бы лишнее.
+    #expect(sub(build { $0.client.telemostPerf = TelemostPerf.fast }, "vk")["telemostPerf"] == nil)
 }
 
 @Test func coreDirectUsesOneThread() {
@@ -106,11 +134,19 @@ private func sub(_ o: [String: Any], _ key: String) -> [String: Any] { o[key] as
 
 /// Эталоны для Go-теста helper/internal/bridge/fixture_test.go: их проверяет декодер ядра.
 /// Перегенерация: FT_WRITE_FIXTURES=1 make test-app.
-@Test(arguments: ["direct", "relay"]) func coreFixtureMatchesHelperTestdata(kind: String) throws {
+@Test(arguments: ["direct", "relay", "ok", "telemost"]) func coreFixtureMatchesHelperTestdata(kind: String) throws {
     var s = Server(name: "fixture")
     s.client.serverAddress = "1.2.3.4:56000"
     s.client.provider = kind == "direct" ? "direct" : "vk"
     s.client.callLink = kind == "direct" ? "" : "https://vk.ru/call/join/fixture"
+    if kind == "ok" {
+        s.client.providerOrigin = ProviderOrigin.ok
+        s.client.okCallLinks = ["https://ok.ru/joincall/fixture"]
+    } else if kind == "telemost" {
+        s.client.providerOrigin = ProviderOrigin.telemost
+        s.client.telemostCallLinks = ["https://telemost.yandex.ru/j/12345678901234"]
+        s.client.telemostPerf = TelemostPerf.eco
+    }
     s.opts.obfProfile = "rtpopus3"
     s.opts.obfKey = hex64
     s.opts.obfTimingMs = 20

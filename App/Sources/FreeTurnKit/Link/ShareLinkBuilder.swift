@@ -40,7 +40,13 @@ public enum ShareLinkBuilder {
         link.manualCaptcha = c.manualCaptcha
         let name = options.name.trimmingCharacters(in: .whitespacesAndNewlines)
         link.name = name.isEmpty ? server.name : name
-        if options.includeCallLink { link.callLink = c.callLink.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // Ссылки всех сервисов, выбранный - первым: по нему получатель выберет сервис.
+        // Несколько ссылок уходят ссылкой freeturnx://.
+        if options.includeCallLink {
+            let current = c.provider == Provider.relay ? c.savedCallLinks() : []
+            link.callLinks = current + c.allCallLinks().filter { !current.contains($0) }
+            link.callLink = link.callLinks.first ?? ""
+        }
         if options.includeWireGuard, c.wireGuardActive { link.wgConf = normalizeConf(c.wireGuardConfig) }
         return link.encode()
     }

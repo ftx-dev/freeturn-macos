@@ -1,6 +1,6 @@
 import Foundation
 
-/// Как ссылки звонка уходят в ядро 5.0.0. Ядро само чередует несколько ссылок;
+/// Как ссылки звонка уходят в ядро. Ядро само чередует несколько ссылок;
 /// запасной режим оставляет одну и меняет её приложение.
 public enum VkLinkMode {
     public static let single = "single"
@@ -14,18 +14,14 @@ public enum VkLinkMode {
 }
 
 extension ClientConfig {
-    /// Список, а если его ещё нет — прежняя одна ссылка.
-    public func savedCallLinks() -> [String] {
-        let listed = callLinks.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if !listed.isEmpty { return listed }
-        let one = callLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        return one.isEmpty ? [] : [one]
-    }
+    /// Ссылки выбранного сервиса - их получает ядро.
+    public func savedCallLinks() -> [String] { callLinks(for: providerOrigin) }
 
     /// Что уходит в ядро. Параллель берёт первые N, запас — одну по индексу.
     public func linksSentToCore(fallbackIndex: Int) -> [String] {
         let links = savedCallLinks()
         if links.isEmpty { return [""] }
+        guard ProviderOrigin.allowsManyLinks(providerOrigin) else { return [links[0]] }
         switch VkLinkMode.normalize(linkMode) {
         case VkLinkMode.parallel:
             let n = min(max(parallelLinkLimit, 1), links.count)

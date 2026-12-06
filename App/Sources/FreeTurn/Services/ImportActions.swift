@@ -11,6 +11,8 @@ extension AppModel {
             section = .servers
         } catch ImportError.tcpModeUnsupported {
             importError = L("Этот сервер работает в TCP-режиме для Xray, клиент для macOS его не поддерживает.")
+        } catch ImportError.foreignCallLink {
+            importError = L("В ссылке есть ссылка на звонок неизвестного сервиса. Поддерживаются VK, OK, Яндекс Телемост и VK WorkSpace.")
         } catch {
             importError = L("Некорректная ссылка или неподдерживаемая версия приложения.")
         }
@@ -30,7 +32,7 @@ extension AppModel {
         } else if let image = NSImage(pasteboard: .general) {
             importQR(image)
         } else {
-            importError = L("В буфере обмена нет ссылки freeturn:// или картинки с QR-кодом.")
+            importError = L("В буфере обмена нет ссылки freeturn:// или freeturnx:// или картинки с QR-кодом.")
         }
     }
 

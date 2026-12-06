@@ -88,6 +88,7 @@ public enum CoreEvent: Equatable, Sendable {
     case vkAuth
     case vkStatus(active: Bool)
     case vkCookies(String)
+    case okStatus(active: Bool)
     case stats(TrafficStats)
     case args(String)
     case error(cmd: String, err: String)
@@ -117,6 +118,8 @@ public enum CoreEvent: Equatable, Sendable {
             return .vkStatus(active: o["active"] as? Bool ?? false)
         case "vkCookies":
             return .vkCookies(str("cookies"))
+        case "okStatus":
+            return .okStatus(active: o["active"] as? Bool ?? false)
         case "stats":
             return .stats(TrafficStats(tx: int64("tx"), rx: int64("rx"), txRate: int64("txRate"), rxRate: int64("rxRate")))
         case "args":
@@ -141,6 +144,11 @@ public enum CoreCommand: Equatable, Sendable {
     case vkClear
     case vkCancel
     case vkCookies
+    case okStatus
+    case okSet(cookies: String, userAgent: String)
+    case okClear
+    /// Токен решённой капчи VK; пустой - пользователь закрыл страницу.
+    case captcha(token: String)
 
     public func encoded() -> String {
         var object: [String: Any]
@@ -159,6 +167,10 @@ public enum CoreCommand: Equatable, Sendable {
         case .vkClear: object = ["cmd": "vkClear"]
         case .vkCancel: object = ["cmd": "vkCancel"]
         case .vkCookies: object = ["cmd": "vkCookies"]
+        case .okStatus: object = ["cmd": "okStatus"]
+        case let .okSet(cookies, userAgent): object = ["cmd": "okSet", "cookies": cookies, "ua": userAgent]
+        case .okClear: object = ["cmd": "okClear"]
+        case let .captcha(token): object = ["cmd": "captcha", "token": token]
         }
         let data = try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         return String(decoding: data, as: UTF8.self)

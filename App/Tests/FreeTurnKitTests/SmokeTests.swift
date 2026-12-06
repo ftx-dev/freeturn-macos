@@ -2,5 +2,5 @@ import Testing
 @testable import FreeTurnKit
 
 @Test func coreVersionPinned() {
-    #expect(AppInfo.coreVersion == "v5.0.0")
+    #expect(AppInfo.coreVersion == "3.12-5.1.0")
 }

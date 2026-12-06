@@ -31,10 +31,10 @@ struct ShareSheet: View {
                 Form {
                     TextField(L("Имя у получателя"), text: $options.name, prompt: Text(server.name))
                     Toggle(isOn: $options.includeCallLink) {
-                        Text(L("Вложить ссылку на звонок"))
-                        Text(L("Получателю не нужна своя ссылка на звонок"))
+                        Text(L("Вложить ссылки на звонок"))
+                        Text(L("Все сервисы; несколько ссылок — ссылка freeturnx://"))
                     }
-                    .disabled(server.client.provider != Provider.relay || server.client.callLink.isEmpty)
+                    .disabled(server.client.allCallLinks().isEmpty)
                     Toggle(isOn: $options.includeWireGuard) {
                         Text(L("Вложить конфиг WireGuard"))
                         Text(L("Для своего второго устройства"))

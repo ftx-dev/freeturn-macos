@@ -249,6 +249,28 @@ import Testing
     #expect(rig.controller.state == .off)
 }
 
+@MainActor @Test func okRelayAsksForOKLoginAndGuestServicesDoNot() async {
+    var rig = Rig()
+    var askedOK = false
+    var askedVK = false
+    rig.controller.onOKAuthRequired = { askedOK = true }
+    rig.controller.onVKAuthRequired = { askedVK = true }
+    rig.server.client.providerOrigin = ProviderOrigin.ok
+    rig.server.client.okCallLinks = ["https://ok.ru/joincall/x"]
+    await rig.controller.connect(server: rig.server, profile: Presets.allViaVPN, settings: AppSettings(), ownClientId: hex32)
+    #expect(askedOK && !askedVK && !rig.core.launched)
+    rig.controller.cancelOKAuth()
+    #expect(rig.controller.state == .failed(.okAccountRequired))
+
+    // VK WorkSpace входит гостем: аккаунт не спрашиваем.
+    var guest = Rig()
+    guest.controller.onVKAuthRequired = { askedVK = true }
+    guest.server.client.providerOrigin = ProviderOrigin.workspace
+    guest.server.client.workspaceCallLinks = ["https://calls.myteam.mail.ru/join/x"]
+    await guest.controller.connect(server: guest.server, profile: Presets.allViaVPN, settings: AppSettings(), ownClientId: hex32)
+    #expect(!askedVK && guest.core.launched)
+}
+
 @MainActor @Test func captchaEventSurfaces() async {
     let rig = Rig()
     await rig.connect()

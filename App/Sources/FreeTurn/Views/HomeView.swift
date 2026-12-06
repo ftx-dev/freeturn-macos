@@ -103,12 +103,20 @@ struct HomeView: View {
                 .fixedSize()
                 Text("·")
                 Menu {
-                    ForEach([Provider.relay, Provider.direct], id: \.self) { provider in
+                    ForEach(ProviderOrigin.values, id: \.self) { origin in
+                        let current = server.client.provider == Provider.relay && server.client.providerOrigin == origin
                         Button {
-                            setProvider(provider, of: server)
+                            setProvider(Provider.relay, origin: origin, of: server)
                         } label: {
-                            if provider == server.client.provider { Label(providerTitle(provider), systemImage: "checkmark") } else { Text(providerTitle(provider)) }
+                            let title = ServerDetailView.originTitle(origin)
+                            if current { Label(title, systemImage: "checkmark") } else { Text(title) }
                         }
+                    }
+                    Divider()
+                    Button {
+                        setProvider(Provider.direct, of: server)
+                    } label: {
+                        if server.client.provider == Provider.direct { Label(L("Напрямую"), systemImage: "checkmark") } else { Text(L("Напрямую")) }
                     }
                 } label: {
                     Text(providerSummary(server))
@@ -121,19 +129,16 @@ struct HomeView: View {
         }
     }
 
-    private func providerTitle(_ provider: String) -> String {
-        provider == Provider.direct ? L("Напрямую") : L("Через релей")
-    }
-
     private func providerSummary(_ server: Server) -> String {
-        var text = providerTitle(server.client.provider)
+        var text = server.client.provider == Provider.direct ? L("Напрямую") : ServerDetailView.originTitle(server.client.providerOrigin)
         if server.client.provider != Provider.direct, let streams = streamsText { text += " · " + streams }
         return text
     }
 
-    private func setProvider(_ provider: String, of server: Server) {
+    private func setProvider(_ provider: String, origin: String? = nil, of server: Server) {
         var edited = server
         edited.client.provider = provider
+        if let origin { edited.client.providerOrigin = origin }
         model.servers.update(edited)
         model.persist()
     }

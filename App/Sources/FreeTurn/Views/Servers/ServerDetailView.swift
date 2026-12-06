@@ -21,6 +21,8 @@ struct ServerDetailView: View {
     var body: some View {
         let s = server
         let relay = s.wrappedValue.client.provider == Provider.relay
+        let origin = s.wrappedValue.client.providerOrigin
+        let telemost = relay && origin == ProviderOrigin.telemost
         Form {
             if locked {
                 Label(L("Остановите подключение, чтобы изменить этот сервер."), systemImage: "lock")
@@ -39,16 +41,52 @@ struct ServerDetailView: View {
                     Text(L("Напрямую")).tag(Provider.direct)
                 }
                 if relay {
-                    callLinksEditor(s)
+                    Picker(L("Сервис звонков"), selection: s.client.providerOrigin) {
+                        ForEach(ProviderOrigin.values, id: \.self) { o in
+                            Text(Self.originTitle(o) + linkCountSuffix(s.wrappedValue.client, o)).tag(o)
+                        }
+                    }
+                    accountRow(s.wrappedValue.client)
                 }
             } header: {
                 Text(L("Подключение"))
             } footer: {
                 footnote(L("IPv6-адрес указывайте в квадратных скобках перед портом, например [2001:db8::1]:56000."))
-                if relay { footnote(linkModeHint(s.wrappedValue.client.linkMode)) }
             }
 
             if relay {
+                Section {
+                    callLinksEditor(s)
+                } header: {
+                    Text(String(format: L("Ссылки на звонок · %@"), Self.originTitle(origin)))
+                } footer: {
+                    if telemost {
+                        Label(L("На сервере должно стоять ядро FreeTurnX, и ссылка на встречу у клиента и на сервере должна совпадать в точности."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout).foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        footnote(linkModeHint(s.wrappedValue.client.linkMode))
+                    }
+                    footnote(L("Можно вставить сразу несколько ссылок разных сервисов — они разойдутся по своим сервисам по домену."))
+                    if let warn = foreignWarning(s.wrappedValue.client) { footnote(warn, color: .orange) }
+                }
+            }
+
+            if telemost {
+                Section {
+                    Picker(L("Скорость потока"), selection: s.client.telemostPerf) {
+                        Text(L("Экономно")).tag(TelemostPerf.eco)
+                        Text(L("Баланс")).tag(TelemostPerf.balanced)
+                        Text(L("Быстро")).tag(TelemostPerf.fast)
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text(L("Производительность"))
+                } footer: {
+                    footnote(L("Быстрее — больше лишнего трафика: «Быстро» шлёт каждый кадр дважды."))
+                }
+            } else if relay {
                 Section {
                     Stepper(String(format: L("Потоки: %d"), s.wrappedValue.client.threads),
                             value: s.client.threads, in: 1...model.settings.maxStreams)
@@ -152,24 +190,68 @@ struct ServerDetailView: View {
         .disabled(locked)
     }
 
+    static func originTitle(_ origin: String) -> String {
+        switch origin {
+        case ProviderOrigin.ok: L("OK (TURN)")
+        case ProviderOrigin.telemost: L("Яндекс Телемост (VP8)")
+        case ProviderOrigin.workspace: L("VK WorkSpace (TURN)")
+        default: L("VK (TURN)")
+        }
+    }
+
+    private func linkCountSuffix(_ client: ClientConfig, _ origin: String) -> String {
+        let n = client.callLinks(for: origin).count
+        return n == 0 ? "" : " · \(n)"
+    }
+
+    /// Вход в аккаунт нужен VK и OK; Телемост и WorkSpace - гостем.
+    @ViewBuilder private func accountRow(_ client: ClientConfig) -> some View {
+        switch client.requiredAccount {
+        case ProviderOrigin.vk?:
+            accountStatus(L("Аккаунт VK"), signedIn: model.connection.vkSessionActive) { model.presentVKLogin(forConnect: false) }
+        case ProviderOrigin.ok?:
+            accountStatus(L("Аккаунт OK"), signedIn: model.connection.okSessionActive) { model.presentOKLogin(forConnect: false) }
+        default:
+            LabeledContent(L("Аккаунт")) {
+                Text(L("Не нужен — гостевой вход")).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func accountStatus(_ title: String, signedIn: Bool, signIn: @escaping () -> Void) -> some View {
+        LabeledContent(title) {
+            if signedIn {
+                Label(L("Вход выполнен"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button(L("Войти"), action: signIn)
+            }
+        }
+    }
+
     @ViewBuilder private func callLinksEditor(_ server: Binding<Server>) -> some View {
-        let mode = server.wrappedValue.client.linkMode
-        let shown = shownLinks(server.wrappedValue.client)
+        let client = server.wrappedValue.client
+        let origin = client.providerOrigin
+        let many = ProviderOrigin.allowsManyLinks(origin)
+        let mode = many ? client.linkMode : VkLinkMode.single
+        let shown = client.editorLinks(for: origin)
         let visible = mode == VkLinkMode.single ? Array(shown.prefix(1)) : shown
-        Picker(L("Режим ссылок"), selection: server.client.linkMode) {
-            Text(L("Одна")).tag(VkLinkMode.single)
-            Text(L("Параллель")).tag(VkLinkMode.parallel)
-            Text(L("Запас")).tag(VkLinkMode.fallback)
+        if many {
+            Picker(L("Режим ссылок"), selection: server.client.linkMode) {
+                Text(L("Одна")).tag(VkLinkMode.single)
+                Text(L("Параллель")).tag(VkLinkMode.parallel)
+                Text(L("Запас")).tag(VkLinkMode.fallback)
+            }
         }
         ForEach(visible.indices, id: \.self) { index in
             HStack {
-                secretField(L("Ссылка на звонок"), linkBinding(server, index: index), prompt: "https://vk.ru/call/join/…")
+                secretField(L("Ссылка на звонок"), linkBinding(server, index: index), prompt: Self.linkPrompt(origin))
+                    .onSubmit { distribute(server, index: index) }
                 if mode != VkLinkMode.single, visible.count > 1 {
                     Button(role: .destructive) {
-                        var links = shownLinks(server.wrappedValue.client)
+                        var links = server.wrappedValue.client.editorLinks(for: origin)
                         guard links.indices.contains(index) else { return }
                         links.remove(at: index)
-                        writeLinks(links.isEmpty ? [""] : links, to: server)
+                        server.wrappedValue.client.setCallLinks(links.isEmpty ? [""] : links, for: origin)
                     } label: {
                         Image(systemName: "minus.circle")
                     }
@@ -178,14 +260,23 @@ struct ServerDetailView: View {
                 }
             }
         }
-        if mode != VkLinkMode.single, shown.count < 8 {
-            Button(L("Ещё ссылка")) {
-                writeLinks(shownLinks(server.wrappedValue.client) + [""], to: server)
+        HStack {
+            if mode != VkLinkMode.single, shown.count < 8 {
+                Button(L("Ещё ссылка")) {
+                    server.wrappedValue.client.setCallLinks(server.wrappedValue.client.editorLinks(for: origin) + [""], for: origin)
+                }
             }
+            Spacer()
+            Button {
+                pasteLinks(into: server)
+            } label: {
+                Label(L("Вставить ссылки"), systemImage: "doc.on.clipboard")
+            }
+            .help(L("Взять ссылки из буфера обмена и разложить по сервисам"))
         }
         if mode == VkLinkMode.parallel {
             let count = max(visible.count, 1)
-            let cap = min(max(server.wrappedValue.client.parallelLinkLimit, 1), count)
+            let cap = min(max(client.parallelLinkLimit, 1), count)
             LabeledContent(String(format: L("Макс. ссылок: %d"), cap)) {
                 Slider(
                     value: Binding(
@@ -199,38 +290,77 @@ struct ServerDetailView: View {
         }
     }
 
-    private func shownLinks(_ client: ClientConfig) -> [String] {
-        client.callLinks.isEmpty ? [client.callLink] : client.callLinks
+    static func linkPrompt(_ origin: String) -> String {
+        switch origin {
+        case ProviderOrigin.ok: "https://ok.ru/joincall/…"
+        case ProviderOrigin.telemost: "https://telemost.yandex.ru/j/…"
+        case ProviderOrigin.workspace: "https://calls.myteam.mail.ru/join/…"
+        default: "https://vk.ru/call/join/…"
+        }
     }
 
     private func linkBinding(_ server: Binding<Server>, index: Int) -> Binding<String> {
         Binding(
             get: {
-                let links = shownLinks(server.wrappedValue.client)
+                let links = server.wrappedValue.client.editorLinks(for: server.wrappedValue.client.providerOrigin)
                 return links.indices.contains(index) ? links[index] : ""
             },
             set: { newValue in
-                var links = shownLinks(server.wrappedValue.client)
-                if server.wrappedValue.client.linkMode == VkLinkMode.single {
-                    if links.isEmpty { links = [newValue] } else { links[0] = newValue }
-                } else {
-                    while links.count <= index { links.append("") }
-                    links[index] = newValue
-                }
-                writeLinks(links, to: server)
+                let origin = server.wrappedValue.client.providerOrigin
+                var links = server.wrappedValue.client.editorLinks(for: origin)
+                let old = links.indices.contains(index) ? links[index] : ""
+                while links.count <= index { links.append("") }
+                links[index] = newValue
+                server.wrappedValue.client.setCallLinks(links, for: origin)
+                // Вставка (а не набор по букве): несколько ссылок или ссылка другого сервиса расходятся по доменам.
+                if newValue.count - old.count > 1 { distribute(server, index: index) }
             }
         )
     }
 
-    private func writeLinks(_ links: [String], to server: Binding<Server>) {
-        server.wrappedValue.client.callLinks = links
-        server.wrappedValue.client.callLink = links.first {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        } ?? ""
-        let cap = max(links.count, 1)
-        if server.wrappedValue.client.parallelLinkLimit > cap {
-            server.wrappedValue.client.parallelLinkLimit = cap
+    /// Поле index: свои ссылки остаются на его месте, чужие уходят в наборы своих сервисов.
+    private func distribute(_ server: Binding<Server>, index: Int) {
+        var client = server.wrappedValue.client
+        let origin = client.providerOrigin
+        var links = client.editorLinks(for: origin)
+        guard links.indices.contains(index) else { return }
+        let parts = CallLinkSplit.split(links[index])
+        let mine = parts.filter { (ProviderOrigin.from(link: $0) ?? origin) == origin }
+        guard parts.count > 1 || mine.count != parts.count else { return }
+        let others = parts.filter { !mine.contains($0) }
+        links.replaceSubrange(index...index, with: mine.isEmpty ? [""] : mine)
+        if mine.count > 1, client.linkMode == VkLinkMode.single, ProviderOrigin.allowsManyLinks(origin) {
+            client.linkMode = VkLinkMode.fallback
         }
+        client.setCallLinks(links, for: origin)
+        client.placeCallLinksByDomain(others, fallback: origin, replacing: false)
+        server.wrappedValue.client = client
+    }
+
+    private func pasteLinks(into server: Binding<Server>) {
+        let parts = CallLinkSplit.split(NSPasteboard.general.string(forType: .string) ?? "")
+        guard !parts.isEmpty else { return }
+        var client = server.wrappedValue.client
+        let origin = client.providerOrigin
+        // Пустые поля редактора своего сервиса заменяются вставкой.
+        client.setCallLinks(client.callLinks(for: origin), for: origin)
+        client.placeCallLinksByDomain(parts, fallback: origin, replacing: false)
+        if client.callLinks(for: client.providerOrigin).count > 1, client.linkMode == VkLinkMode.single {
+            client.linkMode = VkLinkMode.fallback
+        }
+        server.wrappedValue.client = client
+    }
+
+    private func foreignWarning(_ client: ClientConfig) -> String? {
+        let origin = client.providerOrigin
+        let links = client.callLinks(for: origin)
+        if links.contains(where: ProviderOrigin.isForeign) {
+            return L("Среди ссылок есть адрес неизвестного сервиса — ядро его не обслужит.")
+        }
+        if links.contains(where: { ProviderOrigin.from(link: $0).map { $0 != origin } ?? false }) {
+            return L("Среди ссылок есть ссылка другого сервиса. Нажмите Return в поле, чтобы перенести её.")
+        }
+        return nil
     }
 
     private func linkModeHint(_ mode: String) -> String {

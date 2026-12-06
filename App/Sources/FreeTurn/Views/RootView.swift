@@ -38,6 +38,9 @@ struct RootView: View {
         .sheet(isPresented: $model.vkLoginPresented) {
             VKLoginSheet { session in Task { await model.completeVKLogin(session) } }
         }
+        .sheet(isPresented: $model.okLoginPresented) {
+            VKLoginSheet(site: .ok) { session in Task { await model.completeOKLogin(session) } }
+        }
         .sheet(item: $model.importDraft) { ImportSheet(draft: $0) }
         .sheet(item: $model.sharing) { ShareSheet(server: $0) }
         .alert(L("Следите за обновлениями"), isPresented: $model.offerTelegram) {

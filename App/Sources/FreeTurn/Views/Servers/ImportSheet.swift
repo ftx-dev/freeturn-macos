@@ -18,6 +18,17 @@ struct ImportSheet: View {
         return (try? WGConfig.parse(draft.link.wgConf))?.isAmnezia == true ? "AmneziaWG" : "WireGuard"
     }
 
+    /// Какие сервисы получат ссылки: «VK (TURN) · 2, OK (TURN) · 1».
+    private var servicesSummary: String {
+        var client = ClientConfig()
+        let links = CallLinkSplit.split(callLink)
+        client.placeCallLinksByDomain(links, fallback: links.first.flatMap(ProviderOrigin.from(link:)) ?? ProviderOrigin.vk)
+        return ProviderOrigin.values.compactMap { o in
+            let n = client.callLinks(for: o).count
+            return n == 0 ? nil : "\(ServerDetailView.originTitle(o)) · \(n)"
+        }.joined(separator: ", ")
+    }
+
     private var canImport: Bool {
         !draft.needsCallLink || !callLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -34,11 +45,18 @@ struct ImportSheet: View {
                     LabeledContent(L("Обфускация"), value: draft.link.obfProfile)
                 }
                 if draft.needsCallLink {
-                    TextField(L("Ссылка на звонок"), text: $callLink, prompt: Text("https://vk.ru/call/join/…"))
+                    TextField(L("Ссылки на звонок"), text: $callLink, prompt: Text("https://vk.ru/call/join/…"), axis: .vertical)
+                        .lineLimit(1...6)
+                    if !servicesSummary.isEmpty {
+                        LabeledContent(L("Сервисы"), value: servicesSummary)
+                    }
                     Text(draft.callLink.isEmpty
-                        ? L("Создайте звонок, скопируйте ссылку и не завершайте его.")
-                        : L("Ссылка пришла вместе с доступом — можно заменить своей."))
+                        ? L("Создайте звонок, скопируйте ссылку и не завершайте его. Можно несколько ссылок VK, OK, Телемоста и VK WorkSpace — по одной в строке.")
+                        : L("Ссылки пришли вместе с доступом — можно заменить своими. Каждая уйдёт своему сервису по домену."))
                         .font(.caption).foregroundStyle(.secondary)
+                    if CallLinkSplit.split(callLink).contains(where: ProviderOrigin.isForeign) {
+                        Text(L("Ссылки неизвестных сервисов будут пропущены.")).font(.caption).foregroundStyle(.orange)
+                    }
                 }
             }
             .formStyle(.columns)

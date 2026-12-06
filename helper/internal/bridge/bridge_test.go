@@ -195,3 +195,26 @@ func TestArgs(t *testing.T) {
 		t.Fatalf("args = %v", e["args"])
 	}
 }
+
+func TestOKSessionRoundTrip(t *testing.T) {
+	h := start(t)
+	h.send(map[string]any{"cmd": "okSet", "cookies": "JSESSIONID=abc; AUTHCODE=def", "ua": "UA"})
+	if e := h.wait("okStatus after set", ev("okStatus")); e["active"] != true {
+		t.Fatalf("after okSet: %v", e)
+	}
+	h.send(map[string]any{"cmd": "okStatus"})
+	if e := h.wait("okStatus", ev("okStatus")); e["active"] != true {
+		t.Fatalf("okStatus: %v", e)
+	}
+	h.send(map[string]any{"cmd": "okClear"})
+	if e := h.wait("okStatus after clear", ev("okStatus")); e["active"] != false {
+		t.Fatalf("after okClear: %v", e)
+	}
+	// Капчи нет - токен и отказ просто игнорируются, без события ошибки.
+	h.send(map[string]any{"cmd": "captcha", "token": "t"})
+	h.send(map[string]any{"cmd": "captcha"})
+	h.send(map[string]any{"cmd": "okStatus"})
+	if e := h.wait("okStatus after captcha", func(m map[string]any) bool { return m["ev"] == "okStatus" || m["ev"] == "error" }); e["ev"] != "okStatus" {
+		t.Fatalf("captcha command: %v", e)
+	}
+}

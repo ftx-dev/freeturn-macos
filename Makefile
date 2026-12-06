@@ -1,4 +1,4 @@
-CORE_VERSION := v5.0.0
+CORE_VERSION := v3.12-5.1.0
 F := /Library/Developer/CommandLineTools/Library/Developer/Frameworks
 L := /Library/Developer/CommandLineTools/Library/Developer/usr/lib
 # Xcode нет: Testing.framework лежит в Command Line Tools вне путей поиска по умолчанию.
@@ -15,9 +15,9 @@ GOOUT ?= build
 engine:
 	cd third_party/amnezia-box && go build -trimpath -ldflags "-s -w" -tags "with_gvisor,with_wireguard,with_awg" -o $(CURDIR)/$(GOOUT)/amnezia-box ./cmd/sing-box
 
-# Ядро в подмодуле - v5.0.0. Сессия VK живёт в ядре (vk_session.json), не в JSON клиента.
+# Ядро в подмодуле - форк ftx-dev/freeturn v3.12-5.1.0 (OK, Телемост, VK WorkSpace). Сессии VK и OK живут в ядре.
 helper:
-	cd helper && go build -trimpath -ldflags "-checklinkname=0 -s -w -X github.com/samosvalishe/free-turn-proxy/mobile.version=$(CORE_VERSION)" -o $(CURDIR)/$(GOOUT)/ ./cmd/...
+	cd helper && go build -trimpath -ldflags "-checklinkname=0 -s -w" -o $(CURDIR)/$(GOOUT)/ ./cmd/...
 
 test-go:
 	cd helper && go test -ldflags=-checklinkname=0 ./...
