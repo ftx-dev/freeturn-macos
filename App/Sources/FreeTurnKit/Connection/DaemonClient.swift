@@ -132,8 +132,9 @@ private final class Connection: @unchecked Sendable {
             }
             waiting.append(continuation)
             lock.unlock()
-            // Ошибку записи не обрабатываем: если служба уже закрыла свою сторону, её ответ («busy»)
-            // может ещё лежать в буфере - его дочитает поток чтения, он же завершит ожидание по концу потока.
+            // Служба может ответить «busy» и закрыть сокет ещё до нашего запроса. Запись в такой сокет
+            // сбрасывает непрочитанный ответ, поэтому при уже готовых данных ничего не пишем.
+            if peerHasPendingData() { return }
             _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
         }
     }
@@ -159,6 +160,12 @@ private final class Connection: @unchecked Sendable {
             lock.unlock()
             continuation.resume(returning: reply)
         }
+    }
+
+    /// В сокете уже есть байты или сторона службы закрыта. Писать запрос тогда нельзя.
+    private func peerHasPendingData() -> Bool {
+        var pollSet = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return poll(&pollSet, 1, 0) > 0 && (pollSet.revents & Int16(POLLIN)) != 0
     }
 
     /// Соединение кончилось: все, кто ждал ответа, получают ошибку.
