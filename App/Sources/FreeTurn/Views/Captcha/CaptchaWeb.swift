@@ -61,8 +61,10 @@ final class CaptchaWeb: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMe
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        let token = message.body as? String ?? ""
-        MainActor.assumeIsolated { deliver(token) }
+        MainActor.assumeIsolated {
+            let token = message.body as? String ?? ""
+            deliver(token)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
